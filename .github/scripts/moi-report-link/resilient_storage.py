@@ -66,7 +66,8 @@ class SignedObjects:
     def call(self, method, key, raw=None, headers=None, response_limit=32 * 1024 * 1024, timeout=None, query=None):
         now = dt.datetime.now(dt.timezone.utc)
         stamp, date = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
-        if key == "" and method == "GET" and query and "uploads" in query and query.get("prefix"):
+        if key == "" and method == "GET" and query and (
+                "uploads" in query and query.get("prefix") or query.get("list-type") == "2"):
             path = "/" + urllib.parse.quote(self.bucket, safe="-_.~")
         else:
             path = self._path(key)

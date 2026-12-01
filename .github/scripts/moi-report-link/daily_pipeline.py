@@ -13,6 +13,7 @@ from api_port_review import Job,REPOS,review_repository as api_review,publish_re
 from source_code_review import review_repository as code_review
 from cloud_publish import verify_batch
 from combined_renderer import render,build_focus
+from component_vulnerability_diff import apply_optional as apply_component_diff
 from pipeline_telemetry import span,error_fields
 from resilient_storage import verify_login_free
 
@@ -167,10 +168,11 @@ def main():
                 else:
                     files={(r,k):api.file(v['artifacts'][k]['file_id']) for r,v in results.items() for k in ('employee','details','osv')}
                     verify_batch(batch,files,date)
+                    comparison=apply_component_diff(objects,batch,files,date)
                     job.component_osv={r:json.loads(files[(r,'osv')]) for r in REPOS}
                     with span('component_focus_summary'):
                         focus=build_focus(job,batch,files)
-                    page,ncomp,ncode=render(batch,files,code,focus=focus)
+                    page,ncomp,ncode=render(batch,files,code,focus=focus,comparison_html=comparison['html'])
                     source=dict(schema='matrix_unified_scan_source_v1',report_date=date,scope='three-repositories',run_id=run_id,commits=commits,source_acceptance=batch,component_focus=focus,code_review=dict(model=review_journal.value['review_model'],repositories=code),component_focus_count=ncomp,code_findings=ncode,kb_marker_retrieved=not content_recovery,content_recovery=content_recovery,knowledge_ingestion_verified=not content_recovery,sent=False)
                     body=json_bytes(source);job.store('same-batch-source.json',body)
                     artifact=review_journal.value.get('source_artifact')
@@ -190,6 +192,8 @@ def main():
                                   publication_file_id=root.value['publication_file_id'],component_focus_count=ncomp,code_findings=ncode,
                                   api_port_findings=receipt['added_findings'],kb_verified=not content_recovery,
                                   knowledge_ingestion_verified=not content_recovery,minio_login_free_verified=True)
+                    if comparison['enabled']:
+                        status['component_vulnerability_diff']=comparison['source']
         if mode=='full' and (status.get('same_batch_end_to_end_passed') or status.get('content_recovery_ready')):
             require(dt.datetime.now(preflight.LOCAL).date().isoformat()==date,'pipeline_date_changed')
             from daily_delivery import export_ready
