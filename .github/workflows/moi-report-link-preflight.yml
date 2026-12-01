@@ -17,6 +17,8 @@ jobs:
           sparse-checkout: |
             .github/scripts/moi-report-link
             .github/workflows/moi-report-link-preflight.yml
+      - name: Ensure source inventory tool
+        run: command -v rg || (sudo apt-get update -qq && sudo apt-get install -y ripgrep)
       - name: Run runtime regression tests
         working-directory: .github/scripts/moi-report-link
         run: python3 -m unittest discover -v -p 'test_*.py'
