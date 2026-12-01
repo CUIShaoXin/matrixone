@@ -1,30 +1,41 @@
-name: MOI ZIP and report delivery preflight
+name: Matrix component vulnerability diff preview
+
 on:
   workflow_dispatch:
+
 permissions:
   contents: read
-concurrency:
-  group: moi-report-link-preflight
-  cancel-in-progress: false
+
 jobs:
-  preflight:
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          sparse-checkout: .github/scripts/moi-report-link
-      - name: Check fixed archive download and MinIO readback
+          sparse-checkout: |
+            .github/scripts/moi-report-link
+            .github/workflows/moi-report-link-preflight.yml
+      - name: Run runtime regression tests
+        working-directory: .github/scripts/moi-report-link
+        run: python3 -m unittest discover -v -p 'test_*.py'
+      - name: Generate local no-network report preview
+        working-directory: .github/scripts/moi-report-link
+        run: python3 preview_component_vulnerability_diff.py --output "$GITHUB_WORKSPACE/out/preview"
+      - name: Verify failure fallback is byte-identical
+        run: cmp out/preview/matrix-security-original.html out/preview/matrix-security-failure-fallback.html
+      - name: Read sanitized MinIO capacity statistics
+        working-directory: .github/scripts/moi-report-link
         env:
           MOI_API_KEY: ${{ secrets.MOI_API_KEY }}
-          SCAN_GITHUB_TOKEN: ${{ secrets.SCAN_GITHUB_TOKEN }}
-        run: python3 .github/scripts/moi-report-link/cloud_preflight.py
-      - name: Retain status without manifests, credentials or links
+        run: python3 minio_capacity_main.py --output "$GITHUB_WORKSPACE/out/capacity"
+      - name: Retain no-send preview artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: moi-cloud-zip-preflight-${{ github.run_id }}
-          path: out/moi-cloud-zip-preflight-receipt.json
-          retention-days: 7
-
+          name: component-vulnerability-diff-preview-${{ github.run_id }}
+          path: |
+            out/preview/
+            out/capacity/
+          retention-days: 14
