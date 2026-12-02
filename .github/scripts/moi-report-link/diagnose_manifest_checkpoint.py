@@ -33,9 +33,18 @@ def main():
             content_accepted=saved.get('content_accepted') is True,
             stages=stages,
         )
+    stages = {}
+    for label, stage in checkpoint.get('stages', {}).items():
+        stages[label] = dict(status=stage.get('status'), workflow_id=stage.get('workflow_id'),
+                             execution_id=stage.get('execution_id'), lifecycle_version=stage.get('lifecycle_version'),
+                             deployment_lookup_recovery=stage.get('deployment_lookup_recovery'),
+                             result_read_recovery=stage.get('result_read_recovery'),
+                             workflow_identity_recovery=stage.get('workflow_identity_recovery'),
+                             output_cache_recovery=stage.get('output_cache_recovery'),
+                             cleanup=stage.get('cleanup', {}).get('status'))
     result = dict(date=date, run_id=run_id, checkpoint_scope=checkpoint.get('scope'),
                   checkpoint_keys=sorted(checkpoint.keys()),
-                  repositories=repositories, sent=checkpoint.get('sent') is True)
+                  repositories=repositories, stages=stages, sent=checkpoint.get('sent') is True)
     out = Path('out/manifest-checkpoint-status.json')
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
