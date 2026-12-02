@@ -1,4 +1,5 @@
 import copy, json, types, unittest
+import urllib.error
 from unittest.mock import patch
 from cloud_daily import Runner, Failure, file_evidence, sha256
 
@@ -98,6 +99,38 @@ class ManifestRecoveryTests(unittest.TestCase):
         with patch('cloud_daily.extract_manifests', side_effect=AssertionError('no ZIP read')):
             runner.import_manifests(repo, proof, saved)
         self.assertEqual((self.uploads,self.attaches),(0,0))
+
+    def test_upload_http_failure_recovers_attached_original_without_reupload(self):
+        runner, repo, proof, saved, bodies = self.fixture(1)
+        def binary(path, raw=None, **kwargs):
+            self.uploads += 1
+            name = raw.split(b'filename="')[1].split(b'"')[0].decode()
+            self.files['recovered'] = (name, bodies['dir/0.mod'])
+            self.mounted[name] = 'recovered'
+            raise urllib.error.HTTPError(path, 503, 'unavailable', {}, None)
+        runner.api.binary = binary
+        with patch('cloud_daily.extract_manifests', return_value=bodies), patch('cloud_daily.emit') as emit:
+            runner.import_manifests(repo, proof, saved)
+        self.assertEqual((self.uploads, self.attaches), (1, 0))
+        self.assertEqual(saved['manifests'][0]['file_id'], 'recovered')
+        event = emit.call_args_list[0].kwargs
+        self.assertEqual(emit.call_args_list[0].args[0], 'manifest_upload_recovery')
+        self.assertEqual(event.get('http_status'), 503)
+
+    def test_rejected_upload_records_safe_response_code_and_never_reuploads(self):
+        runner, repo, proof, saved, bodies = self.fixture(1)
+        def binary(*args, **kwargs):
+            self.uploads += 1
+            return json.dumps(dict(code='ErrSimulated')).encode()
+        runner.api.binary = binary
+        with patch('cloud_daily.extract_manifests', return_value=bodies), patch('cloud_daily.emit') as emit:
+            with self.assertRaisesRegex(Failure, 'moi_upload_rejected'):
+                runner.import_manifests(repo, proof, saved)
+        self.assertEqual((self.uploads, self.attaches), (1, 0))
+        event = emit.call_args_list[0].kwargs
+        self.assertEqual(event.get('response_code'), 'ErrSimulated')
+        self.assertEqual(event.get('safe_code'), 'moi_upload_rejected')
+        self.assertEqual(saved['manifest_upload_pending']['status'], 'upload_unknown')
 
 if __name__ == '__main__':
     unittest.main()

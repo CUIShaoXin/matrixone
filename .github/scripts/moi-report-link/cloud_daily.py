@@ -621,44 +621,65 @@ class Runner:
             entry = expected[i]
             body = contents[entry["path"]]
             name = repo.name + "-" + self.state["run_id"] + "-manifest-" + str(i) + ".txt"
-            listing = self.api.data(self.api.request("/catalog/file/list", dict(
-                filters=[dict(name="volume_id", values=["130001"]), dict(name="file_name", values=[name])],
-                page=1, page_size=100), timeout=90))
-            require(listing.get("total") == len(listing.get("list", [])), "manifest_inventory_incomplete")
-            found = [x for x in listing["list"] if x.get("name") == name and str(x.get("volume_id")) == "130001"]
-            require(len(found) <= 1, "manifest_import_name_ambiguous")
+            def find_attached_fid():
+                listing = self.api.data(self.api.request("/catalog/file/list", dict(
+                    filters=[dict(name="volume_id", values=["130001"]), dict(name="file_name", values=[name])],
+                    page=1, page_size=100), timeout=90))
+                require(listing.get("total") == len(listing.get("list", [])), "manifest_inventory_incomplete")
+                found = [x for x in listing["list"] if x.get("name") == name and str(x.get("volume_id")) == "130001"]
+                require(len(found) <= 1, "manifest_import_name_ambiguous")
+                return found[0]["id"] if found else None
+            fid = find_attached_fid()
             pending = saved.get("manifest_upload_pending")
             if pending:
                 require(pending.get("name") == name and pending.get("path") == entry["path"]
                         and pending.get("sha256") == entry["sha256"], "manifest_import_pending_mismatch")
-            if found:
-                fid = found[0]["id"]
+            if not fid and not pending:
+                pending = dict(name=name, path=entry["path"], sha256=entry["sha256"], status="upload_unknown")
+                saved["manifest_upload_pending"] = pending
+                self.journal.save()
+                boundary = "moi" + uuid.uuid4().hex
+                multipart = ("--" + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + name + '"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + body + ("\r\n--" + boundary + "--\r\n").encode()
+                response_code = None
+                try:
+                    answer = json.loads(self.api.binary("/catalog/file/upload", raw=multipart,
+                                                       content_type="multipart/form-data; boundary=" + boundary))
+                    response_code = answer.get("code")
+                    require(response_code in ("OK", 0, 200), "moi_upload_rejected")
+                    pending.update(file_id=answer["data"]["file_id"], status="uploaded")
+                    self.journal.save()
+                except Exception as exc:
+                    emit('manifest_upload_recovery', repository=repo.name, manifest_index=i,
+                         path=entry['path'], error_type=type(exc).__name__,
+                         http_status=getattr(exc, 'code', None),
+                         response_code=str(response_code) if response_code is not None and re.fullmatch('[A-Za-z0-9_.-]{1,100}', str(response_code)) else None,
+                         safe_code=str(exc) if re.fullmatch('[a-z][a-z0-9_]{0,100}', str(exc)) else None)
+                    try:
+                        fid = find_attached_fid()
+                    except Exception as recovery_exc:
+                        emit('manifest_upload_recovery_read_failed', repository=repo.name,
+                             manifest_index=i, path=entry['path'], error_type=type(recovery_exc).__name__)
+                        raise exc
+                    if fid is None:
+                        raise
+                    pending.update(file_id=fid, status='uploaded', recovered_attached=True)
+                    self.journal.save()
+            require(fid or not pending or pending.get("file_id"), "manifest_upload_submission_unknown")
+            if fid:
                 require(not pending or not pending.get("file_id") or pending["file_id"] == fid,
                         "manifest_import_identity_mismatch")
                 received = self.api.file(fid)
                 require(received == body, "manifest_import_readback_mismatch")
                 item = file_evidence(fid, received)
             else:
-                # A lost upload response is never authority to upload again.
                 # A known FID can be attached only if no attach was attempted.
-                require(not pending or pending.get("file_id"), "manifest_upload_submission_unknown")
-                if not pending:
-                    pending = dict(name=name, path=entry["path"], sha256=entry["sha256"], status="upload_unknown")
-                    saved["manifest_upload_pending"] = pending
-                    self.journal.save()
-                    boundary = "moi" + uuid.uuid4().hex
-                    multipart = ("--" + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' + name + '"\r\nContent-Type: application/octet-stream\r\n\r\n').encode() + body + ("\r\n--" + boundary + "--\r\n").encode()
-                    answer = json.loads(self.api.binary("/catalog/file/upload", raw=multipart,
-                                                       content_type="multipart/form-data; boundary=" + boundary))
-                    require(answer.get("code") in ("OK", 0, 200), "moi_upload_rejected")
-                    pending.update(file_id=answer["data"]["file_id"], status="uploaded")
-                    self.journal.save()
                 fid = pending["file_id"]
                 received = self.api.file(fid)
                 require(received == body, "manifest_import_readback_mismatch")
                 require(not pending.get("attach_attempted"), "manifest_attach_submission_unknown")
                 pending["attach_attempted"] = True
                 self.journal.save()
+                emit('manifest_attach_attempt', repository=repo.name, manifest_index=i, path=entry['path'])
                 self.api.request("/catalog/file/create", dict(volume_id=130001, file_ids=[fid]), timeout=90)
                 item = file_evidence(fid, received)
             item.update(path=entry["path"], report_tag=repo.name, source_kind="verified_minio_zip_manifest_stream")
