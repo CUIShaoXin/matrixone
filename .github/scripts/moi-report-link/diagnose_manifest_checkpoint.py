@@ -64,6 +64,10 @@ def main():
         )
     result = dict(date=date, run_id=run_id, checkpoint_scope=checkpoint.get('scope'),
                   checkpoint_keys=sorted(checkpoint.keys()),
+                  published=checkpoint.get('published') is True,
+                  publication_file_id=checkpoint.get('publication_file_id'),
+                  content_recovery=checkpoint.get('content_recovery') is True,
+                  ready=optional_json(objects, 'daily/' + date.replace('-', '') + '/ready.json'),
                   repositories=repositories, stages=stages, upload_intents=upload_intents,
                   sent=checkpoint.get('sent') is True)
     out = Path('out/manifest-checkpoint-status.json')
