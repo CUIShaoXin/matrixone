@@ -93,6 +93,39 @@ class NativeUploadTests(unittest.TestCase):
         emit.assert_called_once()
         self.assertEqual(emit.call_args.kwargs['error_type'], 'TimeoutError')
 
+    def test_authorized_query_reupload_happens_only_once(self):
+        from native_upload import AUTHORIZED_NATIVE_REUPLOAD_NAME, sha
+        raw = b'{}'
+        api = API(raw)
+        api.name = AUTHORIZED_NATIVE_REUPLOAD_NAME
+        objects = Objects()
+        objects.publish('batch/upload-intent.json', json_bytes({
+            'schema': 'matrix_named_upload_intent_v1', 'name': api.name,
+            'bytes': len(raw), 'sha256': sha(raw), 'volume_id': 130001,
+            'submission_attempted': True}), 'application/json')
+        with patch('native_upload.emit') as emit:
+            first = upload_named_once(api, objects, 'batch/upload-intent.json', api.name, raw)
+            second = upload_named_once(api, objects, 'batch/upload-intent.json', api.name, raw)
+        self.assertEqual(first, second)
+        self.assertEqual(api.uploads, 1)
+        self.assertTrue(objects.values['batch/upload-intent.json']
+                        .find(b'"reupload_attempted": true') >= 0)
+        self.assertEqual(emit.call_args_list[0].args[0], 'native_reupload_authorized')
+
+    def test_authorized_query_reupload_is_not_repeated_after_failure(self):
+        from native_upload import AUTHORIZED_NATIVE_REUPLOAD_NAME, sha
+        raw = b'{}'
+        api = API(raw)
+        api.name = AUTHORIZED_NATIVE_REUPLOAD_NAME
+        objects = Objects()
+        objects.publish('batch/upload-intent.json', json_bytes({
+            'schema': 'matrix_named_upload_intent_v1', 'name': api.name,
+            'bytes': len(raw), 'sha256': sha(raw), 'volume_id': 130001,
+            'submission_attempted': True, 'reupload_attempted': True}), 'application/json')
+        with self.assertRaisesRegex(ValueError, 'native_upload_submission_unknown'):
+            upload_named_once(api, objects, 'batch/upload-intent.json', api.name, raw)
+        self.assertEqual(api.uploads, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

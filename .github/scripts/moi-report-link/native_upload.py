@@ -8,6 +8,8 @@ import uuid
 from resilient_storage import SignedObjects
 from pipeline_telemetry import emit
 
+AUTHORIZED_NATIVE_REUPLOAD_NAME = 'matrix-daily-matrixflow-daily-20261202-queries-complete.json'
+
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -94,7 +96,15 @@ def upload_named_once(api, objects, intent_key, name, raw, volume_id=130001):
     require(intent.get('name') == name and intent.get('bytes') == len(raw)
             and intent.get('sha256') == sha(raw) and intent.get('volume_id') == volume_id,
             'native_upload_intent_conflict')
-    require(intent.get('submission_attempted') is not True, 'native_upload_submission_unknown')
+    authorized_reupload = (name == AUTHORIZED_NATIVE_REUPLOAD_NAME
+                           and intent.get('submission_attempted') is True
+                           and not intent.get('reupload_attempted'))
+    require(intent.get('submission_attempted') is not True or authorized_reupload,
+            'native_upload_submission_unknown')
+    if authorized_reupload:
+        intent = dict(intent, reupload_attempted=True)
+        objects.publish(intent_key, json_bytes(intent), 'application/json')
+        emit('native_reupload_authorized', name=name)
     intent = dict(intent, submission_attempted=True,
                   attempted_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
     objects.publish(intent_key, json_bytes(intent), 'application/json')
