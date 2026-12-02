@@ -18,6 +18,18 @@ def optional_json(objects, key):
         raise
 
 
+def task_observation(api, task_id):
+    task = api.rpc('tasks/get', {'id': task_id}, str(__import__('uuid').uuid4()))
+    status = task.get('status', {})
+    reason = status.get('reason_display') or task.get('reason_display') or {}
+    history = task.get('history') or []
+    artifacts = task.get('artifacts') or []
+    return dict(state=status.get('state'), reason=reason.get('i18n_key'),
+                history=[dict(type=e.get('type'), model=e.get('model'), status=e.get('status'))
+                         for e in history[-4:]],
+                artifact_types=[dict(type=a.get('type'), mime_type=a.get('mime_type')) for a in artifacts])
+
+
 def main():
     date = os.environ.get('MATRIX_EXPECTED_REPORT_DATE') or dt.datetime.now(preflight.LOCAL).date().isoformat()
     run_id = os.environ.get('MATRIX_PIPELINE_RESUME_RUN_ID') or 'daily-' + date.replace('-', '')
@@ -81,7 +93,8 @@ def main():
                                                  task_id=a.get('task_id'), retry_authorized=a.get('retry_authorized'),
                                                  recovery_reason=a.get('recovery_reason'), parser_error=a.get('parser_error'),
                                                  model_calls=[dict(model=c.get('model'), status=c.get('status'))
-                                                              for c in llm_calls(api.rpc('tasks/get', {'id': a['task_id']}, str(__import__('uuid').uuid4())))]
+                                                              for c in llm_calls(api.rpc('tasks/get', {'id': a['task_id']}, str(__import__('uuid').uuid4())))],
+                                                 observation=task_observation(api, a['task_id'])
                                             if a.get('task_id') else [])
                                             for a in saved.get('attempts', [])])
     result['focus_tasks'] = focus_tasks
