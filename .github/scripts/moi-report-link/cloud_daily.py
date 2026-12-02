@@ -632,6 +632,23 @@ class Runner:
                 found = [x for x in listing["list"] if x.get("name") == name and str(x.get("volume_id")) == "130001"]
                 require(len(found) <= 1, "manifest_import_name_ambiguous")
                 return found[0]["id"] if found else None
+            def find_original_fid():
+                listing = self.api.data(self.api.request("/catalog/file/list", dict(
+                    filters=[dict(name="file_name", values=[name])], page=1, page_size=100), timeout=90))
+                require(listing.get("total") == len(listing.get("list", [])), "manifest_inventory_incomplete")
+                candidates = [x for x in listing["list"] if x.get("name") == name]
+                matches = []
+                for candidate in candidates:
+                    candidate_fid = candidate.get("file_id", candidate.get("id"))
+                    if not isinstance(candidate_fid, str):
+                        continue
+                    received = self.read_manifest_file(repo, i, entry, candidate_fid, 'upload_recovery')
+                    if received == body:
+                        matches.append((candidate_fid, str(candidate.get('volume_id')) == '130001'))
+                require(len(matches) <= 1, "manifest_upload_recovery_ambiguous")
+                emit('manifest_upload_recovery_lookup', repository=repo.name, manifest_index=i,
+                     path=entry['path'], candidates=len(candidates), exact_matches=len(matches))
+                return matches[0] if matches else (None, False)
             try:
                 fid = find_attached_fid()
             except Exception as exc:
@@ -644,6 +661,13 @@ class Runner:
             if pending:
                 require(pending.get("name") == name and pending.get("path") == entry["path"]
                         and pending.get("sha256") == entry["sha256"], "manifest_import_pending_mismatch")
+            if not fid and pending and not pending.get("file_id"):
+                recovered_fid, recovered_attached = find_original_fid()
+                if recovered_fid is not None:
+                    pending.update(file_id=recovered_fid, status='uploaded')
+                    if recovered_attached:
+                        fid = recovered_fid
+                    self.journal.save()
             if not fid and not pending:
                 pending = dict(name=name, path=entry["path"], sha256=entry["sha256"], status="upload_unknown")
                 saved["manifest_upload_pending"] = pending
@@ -671,8 +695,14 @@ class Runner:
                              manifest_index=i, path=entry['path'], error_type=type(recovery_exc).__name__)
                         raise exc
                     if fid is None:
-                        raise
-                    pending.update(file_id=fid, status='uploaded', recovered_attached=True)
+                        recovered_fid, recovered_attached = find_original_fid()
+                        if recovered_fid is None:
+                            raise
+                        pending.update(file_id=recovered_fid, status='uploaded')
+                        if recovered_attached:
+                            fid = recovered_fid
+                    else:
+                        pending.update(file_id=fid, status='uploaded', recovered_attached=True)
                     self.journal.save()
             require(fid or not pending or pending.get("file_id"), "manifest_upload_submission_unknown")
             if fid:
