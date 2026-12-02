@@ -78,6 +78,21 @@ class NativeUploadTests(unittest.TestCase):
             upload_named_once(api, objects, 'batch/upload-intent.json', api.name, raw)
         self.assertEqual(api.uploads, 0)
 
+    def test_lost_upload_records_safe_error_before_blocking(self):
+        raw = b'{}'
+        api = API(raw, fail_upload=True)
+        objects = Objects()
+        def lost_upload(name, content):
+            api.uploads += 1
+            raise TimeoutError()
+        api.upload = lost_upload
+        with patch('native_upload.emit') as emit:
+            with self.assertRaisesRegex(ValueError, 'native_upload_submission_unknown'):
+                upload_named_once(api, objects, 'batch/upload-intent.json', api.name, raw)
+        self.assertEqual(api.uploads, 1)
+        emit.assert_called_once()
+        self.assertEqual(emit.call_args.kwargs['error_type'], 'TimeoutError')
+
 
 if __name__ == '__main__':
     unittest.main()

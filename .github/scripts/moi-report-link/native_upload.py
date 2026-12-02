@@ -2,9 +2,11 @@
 import datetime as dt
 import hashlib
 import json
+import re
 import uuid
 
 from resilient_storage import SignedObjects
+from pipeline_telemetry import emit
 
 
 def sha(raw):
@@ -99,6 +101,9 @@ def upload_named_once(api, objects, intent_key, name, raw, volume_id=130001):
     try:
         uploaded = api.upload(name, raw)
     except Exception as original:
+        emit('native_upload_error', name=name, error_type=type(original).__name__,
+             http_status=getattr(original, 'code', None),
+             safe_code=str(original) if re.fullmatch('[a-z][a-z0-9_]{0,100}', str(original)) else None)
         recovered = exact_file(api, name, raw, volume_id)
         if recovered is None:
             raise ValueError('native_upload_submission_unknown') from original
