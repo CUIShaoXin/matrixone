@@ -156,5 +156,21 @@ class ManifestRecoveryTests(unittest.TestCase):
                 runner.import_manifests(repo, proof, saved)
         self.assertEqual((self.uploads, self.attaches), (0, 0))
 
+    def test_authorized_single_manifest_reupload_runs_once(self):
+        runner, repo, proof, saved, bodies = self.fixture(1)
+        path = 'moi-frontend/modules/moi-workflow/package.json'
+        body = bodies.pop('dir/0.mod'); bodies[path] = body
+        runner.state['run_id'] = 'daily-20261202'; repo.name = 'matrixflow'
+        proof['manifests'][0].update(path=path, sha256='2632d9f64fab6aeac5ef50b7a323c05217cde9820ae873a04843431c221987cd')
+        saved['manifest_upload_pending'] = dict(
+            name='matrixflow-daily-20261202-manifest-0.txt', path=path,
+            sha256=proof['manifests'][0]['sha256'], status='upload_unknown')
+        with patch.dict('cloud_daily.AUTHORIZED_REUPLOAD', {'manifest_index': 0}), \
+             patch('cloud_daily.extract_manifests', return_value=bodies), patch('cloud_daily.emit') as emit:
+            runner.import_manifests(repo, proof, saved)
+        self.assertEqual((self.uploads, self.attaches), (1, 1))
+        self.assertTrue(saved['manifest_import_complete'])
+        self.assertEqual(emit.call_args_list[0].args[0], 'manifest_reupload_authorized')
+
 if __name__ == '__main__':
     unittest.main()
