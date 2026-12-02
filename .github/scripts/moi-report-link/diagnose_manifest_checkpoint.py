@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cloud_preflight as preflight
 from cloud_daily import DailyAPI
+from api_port_review import llm_calls
 
 
 def optional_json(objects, key):
@@ -78,7 +79,10 @@ def main():
         focus_tasks[label] = dict(status=saved.get('status'), task_id=saved.get('task_id'),
                                   attempts=[dict(number=a.get('number'), status=a.get('status'),
                                                  task_id=a.get('task_id'), retry_authorized=a.get('retry_authorized'),
-                                                 recovery_reason=a.get('recovery_reason'), parser_error=a.get('parser_error'))
+                                                 recovery_reason=a.get('recovery_reason'), parser_error=a.get('parser_error'),
+                                                 model_calls=[dict(model=c.get('model'), status=c.get('status'))
+                                                              for c in llm_calls(api.rpc('tasks/get', {'id': a['task_id']}, str(__import__('uuid').uuid4())))]
+                                            if a.get('task_id') else [])
                                             for a in saved.get('attempts', [])])
     result['focus_tasks'] = focus_tasks
     out = Path('out/manifest-checkpoint-status.json')
