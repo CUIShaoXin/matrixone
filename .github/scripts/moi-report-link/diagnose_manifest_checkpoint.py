@@ -8,6 +8,15 @@ import cloud_preflight as preflight
 from cloud_daily import DailyAPI
 
 
+def optional_json(objects, key):
+    try:
+        return json.loads(objects.call('GET', key)[2])
+    except RuntimeError as exc:
+        if str(exc) == 'minio_http_404':
+            return None
+        raise
+
+
 def main():
     date = os.environ.get('MATRIX_EXPECTED_REPORT_DATE') or dt.datetime.now(preflight.LOCAL).date().isoformat()
     run_id = os.environ.get('MATRIX_PIPELINE_RESUME_RUN_ID') or 'daily-' + date.replace('-', '')
@@ -42,9 +51,21 @@ def main():
                              workflow_identity_recovery=stage.get('workflow_identity_recovery'),
                              output_cache_recovery=stage.get('output_cache_recovery'),
                              cleanup=stage.get('cleanup', {}).get('status'))
+    upload_intents = {}
+    for kind in ('queries', 'advisories'):
+        base = 'receipts/' + date.replace('-', '') + '/pipeline-' + run_id + '/components/matrixflow-' + kind
+        intent = optional_json(objects, base + '-upload-intent.json')
+        artifact = optional_json(objects, base + '-upload-intent.json-artifact.json')
+        upload_intents[kind] = dict(
+            intent_exists=intent is not None,
+            submission_attempted=(intent or {}).get('submission_attempted'),
+            intent_name=(intent or {}).get('name'),
+            artifact=artifact,
+        )
     result = dict(date=date, run_id=run_id, checkpoint_scope=checkpoint.get('scope'),
                   checkpoint_keys=sorted(checkpoint.keys()),
-                  repositories=repositories, stages=stages, sent=checkpoint.get('sent') is True)
+                  repositories=repositories, stages=stages, upload_intents=upload_intents,
+                  sent=checkpoint.get('sent') is True)
     out = Path('out/manifest-checkpoint-status.json')
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
