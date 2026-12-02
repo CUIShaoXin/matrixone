@@ -70,6 +70,17 @@ def main():
                   ready=optional_json(objects, 'daily/' + date.replace('-', '') + '/ready.json'),
                   repositories=repositories, stages=stages, upload_intents=upload_intents,
                   sent=checkpoint.get('sent') is True)
+    review = optional_json(objects, 'receipts/' + date.replace('-', '') + '/pipeline-' + run_id + '/reviews/checkpoint.json') or {}
+    focus_tasks = {}
+    for label, saved in (review.get('model_tasks') or {}).items():
+        if 'component_focus' not in label:
+            continue
+        focus_tasks[label] = dict(status=saved.get('status'), task_id=saved.get('task_id'),
+                                  attempts=[dict(number=a.get('number'), status=a.get('status'),
+                                                 task_id=a.get('task_id'), retry_authorized=a.get('retry_authorized'),
+                                                 recovery_reason=a.get('recovery_reason'), parser_error=a.get('parser_error'))
+                                            for a in saved.get('attempts', [])])
+    result['focus_tasks'] = focus_tasks
     out = Path('out/manifest-checkpoint-status.json')
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
