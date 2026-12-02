@@ -1,0 +1,45 @@
+"""Read-only, sanitized view of the current same-batch component checkpoint."""
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+import cloud_preflight as preflight
+from cloud_daily import DailyAPI
+
+
+def main():
+    date = os.environ.get('MATRIX_EXPECTED_REPORT_DATE') or dt.datetime.now(preflight.LOCAL).date().isoformat()
+    run_id = os.environ.get('MATRIX_PIPELINE_RESUME_RUN_ID') or 'daily-' + date.replace('-', '')
+    api = DailyAPI(os.environ['MOI_API_KEY'])
+    objects = preflight.Objects.from_workspace(api)
+    key = 'receipts/' + date.replace('-', '') + '/pipeline-' + run_id + '/components/checkpoint.json'
+    checkpoint = json.loads(objects.call('GET', key)[2])
+    repositories = {}
+    for name, saved in checkpoint.get('repositories', {}).items():
+        pending = saved.get('manifest_upload_pending') or {}
+        stages = {}
+        for label, stage in saved.get('stages', {}).items():
+            stages[label] = dict(status=stage.get('status'), cleanup=stage.get('cleanup', {}).get('status'))
+        repositories[name] = dict(
+            manifest_count=len(saved.get('manifests', [])),
+            manifest_import_complete=saved.get('manifest_import_complete') is True,
+            pending_name=pending.get('name'), pending_path=pending.get('path'),
+            pending_status=pending.get('status'),
+            pending_has_file_id=bool(pending.get('file_id')),
+            attach_attempted=bool(pending.get('attach_attempted')),
+            accepted=saved.get('accepted') is True,
+            content_accepted=saved.get('content_accepted') is True,
+            stages=stages,
+        )
+    result = dict(date=date, run_id=run_id, checkpoint_scope=checkpoint.get('scope'),
+                  repositories=repositories, sent=checkpoint.get('sent') is True)
+    out = Path('out/manifest-checkpoint-status.json')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
