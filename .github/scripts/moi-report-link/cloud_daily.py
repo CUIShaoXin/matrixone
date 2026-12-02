@@ -662,6 +662,9 @@ class Runner:
                 require(pending.get("name") == name and pending.get("path") == entry["path"]
                         and pending.get("sha256") == entry["sha256"], "manifest_import_pending_mismatch")
             if not fid and pending and not pending.get("file_id"):
+                emit('manifest_upload_recovery_start', repository=repo.name, manifest_index=i,
+                     path=entry['path'], pending_status=pending.get('status'),
+                     attach_attempted=bool(pending.get('attach_attempted')))
                 recovered_fid, recovered_attached = find_original_fid()
                 if recovered_fid is not None:
                     pending.update(file_id=recovered_fid, status='uploaded')
