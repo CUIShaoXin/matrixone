@@ -7,6 +7,7 @@ from pathlib import Path
 import cloud_preflight as preflight
 from cloud_daily import DailyAPI
 from api_port_review import llm_calls
+from daily_delivery import verify_send
 
 
 def optional_json(objects, key):
@@ -28,6 +29,41 @@ def task_observation(api, task_id):
                 history=[dict(type=e.get('type'), model=e.get('model'), status=e.get('status'))
                          for e in history[-4:]],
                 artifact_types=[dict(type=a.get('type'), mime_type=a.get('mime_type')) for a in artifacts])
+
+
+def delivery_observation(api, objects, date):
+    base = 'daily/' + date.replace('-', '') + '/'
+    claim = optional_json(objects, base + 'delivery-claim.json')
+    complete = optional_json(objects, base + 'delivery-completed.json')
+    receipt = optional_json(objects, base + 'native-delivery-receipt.json')
+    result = dict(claim_exists=claim is not None,
+                  completion_exists=complete is not None,
+                  native_receipt=receipt)
+    if complete:
+        result['completion'] = dict(task_id=complete.get('task_id'),
+                                    tool_call_id=complete.get('tool_call_id'),
+                                    sent_at_utc=complete.get('sent_at_utc'),
+                                    successful_send_count=complete.get('successful_send_count'))
+    if not claim:
+        return result
+    result['claim'] = dict(task_id=claim.get('task_id'), owner=claim.get('owner'),
+                           at_utc=claim.get('at_utc'),
+                           publication_file_id=claim.get('publication_file_id'),
+                           content_sha256=claim.get('content_sha256'))
+    task = api.rpc('tasks/get', {'id': claim['task_id']}, str(__import__('uuid').uuid4()))
+    result['task'] = task_observation(api, claim['task_id'])
+    if task.get('status', {}).get('state') == 'completed':
+        try:
+            verified = verify_send(task, claim)
+        except Exception as exc:
+            result['send_verification'] = dict(verified=False, error_type=type(exc).__name__,
+                                               safe_code=str(exc) if isinstance(exc, ValueError) else None)
+        else:
+            result['send_verification'] = dict(
+                verified=True, tool_call_id=verified.get('tool_call_id'),
+                sent_at_utc=verified.get('sent_at_utc'),
+                successful_send_count=verified.get('successful_send_count'))
+    return result
 
 
 def main():
@@ -98,6 +134,7 @@ def main():
                                             if a.get('task_id') else [])
                                             for a in saved.get('attempts', [])])
     result['focus_tasks'] = focus_tasks
+    result['delivery'] = delivery_observation(api, objects, date)
     out = Path('out/manifest-checkpoint-status.json')
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
