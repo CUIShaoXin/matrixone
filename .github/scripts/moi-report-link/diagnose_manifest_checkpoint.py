@@ -22,6 +22,7 @@ def main():
         for label, stage in saved.get('stages', {}).items():
             stages[label] = dict(status=stage.get('status'), cleanup=stage.get('cleanup', {}).get('status'))
         repositories[name] = dict(
+            saved_keys=sorted(saved.keys()),
             manifest_count=len(saved.get('manifests', [])),
             manifest_import_complete=saved.get('manifest_import_complete') is True,
             pending_name=pending.get('name'), pending_path=pending.get('path'),
@@ -33,6 +34,7 @@ def main():
             stages=stages,
         )
     result = dict(date=date, run_id=run_id, checkpoint_scope=checkpoint.get('scope'),
+                  checkpoint_keys=sorted(checkpoint.keys()),
                   repositories=repositories, sent=checkpoint.get('sent') is True)
     out = Path('out/manifest-checkpoint-status.json')
     out.parent.mkdir(parents=True, exist_ok=True)
