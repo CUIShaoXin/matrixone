@@ -328,6 +328,12 @@ class UnifiedTests(unittest.TestCase):
   with patch.object(publication.ReportAPI,'request',side_effect=TimeoutError()) as request:
    with self.assertRaises(TimeoutError):api.request('/workflow/v2/workflow-apps/example/executions',{'trigger_now':True})
    self.assertEqual(request.call_count,1)
+ def test_catalog_file_list_is_read_only_and_retries_transient_503(self):
+  from cloud_daily import DailyAPI,Failure,publication
+  api=DailyAPI('test-key')
+  with patch.object(publication.ReportAPI,'request',side_effect=[Failure('moi_http_503'),{'ok':True}]) as request,patch('cloud_daily.time.sleep'):
+   self.assertEqual(api.request('/catalog/file/list',{'filters':[]}),{'ok':True})
+   self.assertEqual(request.call_count,2)
  def test_moi_file_read_recovers_without_reupload(self):
   from cloud_daily import DailyAPI,publication
   with patch.object(publication.ReportAPI,'file',side_effect=[TimeoutError(),b'original']) as download,patch('cloud_daily.time.sleep'):

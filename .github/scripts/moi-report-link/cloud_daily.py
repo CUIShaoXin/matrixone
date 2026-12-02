@@ -229,11 +229,12 @@ def extract_manifests(raw, proof):
 
 class DailyAPI(publication.ReportAPI):
     def request(self,path,payload=None,method=None,timeout=35,retry=True):
-        read_only=(method or ('GET' if payload is None else 'POST'))=='GET' or path=='/connectors/get'
         route=path.split('?',1)[0]
+        read_only=(method or ('GET' if payload is None else 'POST'))=='GET' or path in ('/connectors/get','/catalog/file/list')
         operation=('knowledge_sources' if path.startswith('/semantic-models/80001/sources') else
                    'knowledge_reconcile' if path=='/semantic-models/80001/source-jobs/reconcile' else
                    'knowledge_jobs' if path.startswith('/semantic-models/80001/source-jobs') else
+                   'catalog_file_list' if route=='/catalog/file/list' else
                    'workflow_deploy' if route=='/workflow/v2/workflow-deployments' else
                    'workflow_result' if re.fullmatch(r'/workflow/v2/workflow-apps/executions/[^/]+/result',route) else
                    'workflow_node' if route.startswith('/workflow/v2/workflow-apps/executions/') and '/nodes/' in route else
@@ -248,6 +249,8 @@ class DailyAPI(publication.ReportAPI):
             except Exception as exc:
                 if re.fullmatch('moi_http_[0-9]{3}',str(exc)):
                     emit('moi_catalog_http_error',operation=operation,http_status=int(str(exc)[-3:]),read_only=read_only)
+                if str(exc) == 'moi_api_rejected':
+                    emit('moi_catalog_business_error',operation=operation,read_only=read_only)
                 transient=isinstance(exc,(TimeoutError,urllib.error.URLError,ConnectionError)) or str(exc) in ('moi_http_429','moi_http_500','moi_http_502','moi_http_503','moi_http_504')
                 if not read_only or not retry or not transient or attempt==2:raise
                 emit('moi_read_recovery',attempt=attempt+1)
@@ -610,7 +613,7 @@ class Runner:
             entry = expected[i]
             require(item.get("path") == entry["path"] and item.get("bytes") == entry["bytes"]
                     and item.get("sha256") == entry["sha256"], "manifest_import_prefix_invalid")
-            raw = self.api.file(item["file_id"])
+            raw = self.read_manifest_file(repo, i, entry, item["file_id"], 'accepted_prefix')
             require(len(raw) == entry["bytes"] and sha256(raw) == entry["sha256"], "manifest_import_readback_mismatch")
         if saved.get("manifest_import_complete"):
             require(len(manifests) == len(expected) and not saved.get("manifest_upload_pending"), "manifest_import_incomplete")
@@ -629,7 +632,14 @@ class Runner:
                 found = [x for x in listing["list"] if x.get("name") == name and str(x.get("volume_id")) == "130001"]
                 require(len(found) <= 1, "manifest_import_name_ambiguous")
                 return found[0]["id"] if found else None
-            fid = find_attached_fid()
+            try:
+                fid = find_attached_fid()
+            except Exception as exc:
+                emit('manifest_inventory_error', repository=repo.name, manifest_index=i,
+                     path=entry['path'], error_type=type(exc).__name__,
+                     http_status=getattr(exc, 'code', None),
+                     safe_code=str(exc) if re.fullmatch('[a-z][a-z0-9_]{0,100}', str(exc)) else None)
+                raise
             pending = saved.get("manifest_upload_pending")
             if pending:
                 require(pending.get("name") == name and pending.get("path") == entry["path"]
@@ -668,13 +678,13 @@ class Runner:
             if fid:
                 require(not pending or not pending.get("file_id") or pending["file_id"] == fid,
                         "manifest_import_identity_mismatch")
-                received = self.api.file(fid)
+                received = self.read_manifest_file(repo, i, entry, fid, 'attached')
                 require(received == body, "manifest_import_readback_mismatch")
                 item = file_evidence(fid, received)
             else:
                 # A known FID can be attached only if no attach was attempted.
                 fid = pending["file_id"]
-                received = self.api.file(fid)
+                received = self.read_manifest_file(repo, i, entry, fid, 'pending_upload')
                 require(received == body, "manifest_import_readback_mismatch")
                 require(not pending.get("attach_attempted"), "manifest_attach_submission_unknown")
                 pending["attach_attempted"] = True
@@ -689,6 +699,16 @@ class Runner:
         saved["manifest_import_complete"] = True
         self.journal.save()
         return manifests
+
+    def read_manifest_file(self, repo, index, entry, fid, operation):
+        try:
+            return self.api.file(fid)
+        except Exception as exc:
+            emit('manifest_file_read_error', repository=repo.name, manifest_index=index,
+                 path=entry['path'], operation=operation, error_type=type(exc).__name__,
+                 http_status=getattr(exc, 'code', None),
+                 safe_code=str(exc) if re.fullmatch('[a-z][a-z0-9_]{0,100}', str(exc)) else None)
+            raise
 
     @timed("component_scan")
     def scan(self, repo, proof):
