@@ -27,6 +27,11 @@ jobs:
         run: python3 preview_component_vulnerability_diff.py --output "$GITHUB_WORKSPACE/out/preview"
       - name: Verify failure fallback is byte-identical
         run: cmp out/preview/matrix-security-original.html out/preview/matrix-security-failure-fallback.html
+      - name: Verify isolated MinIO ledger and compose message preview
+        working-directory: .github/scripts/moi-report-link
+        env:
+          MOI_API_KEY: ${{ secrets.MOI_API_KEY }}
+        run: python3 isolated_component_vulnerability_diff.py --output "$GITHUB_WORKSPACE/out/isolated" --prefix "component-vulnerability-ledger-isolated/20261203/${{ github.run_id }}"
       - name: Read sanitized MinIO capacity statistics
         working-directory: .github/scripts/moi-report-link
         env:
@@ -39,5 +44,6 @@ jobs:
           name: component-vulnerability-diff-preview-${{ github.run_id }}
           path: |
             out/preview/
+            out/isolated/
             out/capacity/
           retention-days: 14
