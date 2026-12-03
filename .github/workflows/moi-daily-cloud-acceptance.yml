@@ -13,17 +13,21 @@ on:
       mode:
         description: Full pipeline, read-only preview, or authorized once-per-day delivery
         type: choice
-        options: [full, archives, reviews, preview, deliver, maintenance]
+        options: [full, archives, reviews, preview, deliver, maintenance, component-diff]
         default: full
       runtime_ref:
         description: Reviewed immutable runtime revision
         required: true
-        default: a3e98c3654458694225da70772acc9655288a7aa
+        default: 4d220e9dc34adcc72e4cd742a21c37ce5f029be6
       resume_run_id:
         description: Same-day checkpoint only; blank starts the daily batch on schedule
         required: false
       content_recovery:
         description: Explicit recovery only; automatic KB-outage recovery remains labelled and never marks KB accepted
+        type: boolean
+        default: false
+      component_vulnerability_diff:
+        description: Optional component vulnerability history comparison
         type: boolean
         default: false
 permissions:
@@ -39,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || 'a3e98c3654458694225da70772acc9655288a7aa' }}
+          ref: ${{ inputs.runtime_ref || '4d220e9dc34adcc72e4cd742a21c37ce5f029be6' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
@@ -60,6 +64,7 @@ jobs:
           MATRIX_SCHEDULED_BATCH: ${{ github.event_name == 'schedule' }}
           MATRIX_CONTENT_RECOVERY: ${{ inputs.content_recovery && 'true' || 'auto' }}
           MATRIX_KB_INGESTION_DEADLINE_SECONDS: ${{ inputs.content_recovery && '1' || '1800' }}
+          MATRIX_COMPONENT_VULNERABILITY_DIFF: ${{ inputs.component_vulnerability_diff && 'true' || 'false' }}
         run: python3 .github/scripts/moi-report-link/daily_supervisor.py scan ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
       - name: Retain safe timings and status
         if: always()
@@ -82,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || 'a3e98c3654458694225da70772acc9655288a7aa' }}
+          ref: ${{ inputs.runtime_ref || '4d220e9dc34adcc72e4cd742a21c37ce5f029be6' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
