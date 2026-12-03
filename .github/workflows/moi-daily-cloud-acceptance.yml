@@ -18,7 +18,7 @@ on:
       runtime_ref:
         description: Reviewed immutable runtime revision
         required: true
-        default: 4d220e9dc34adcc72e4cd742a21c37ce5f029be6
+        default: f537a02b33fcb48d7bf5682d3967306f5621abdf
       resume_run_id:
         description: Same-day checkpoint only; blank starts the daily batch on schedule
         required: false
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || '4d220e9dc34adcc72e4cd742a21c37ce5f029be6' }}
+          ref: ${{ inputs.runtime_ref || 'f537a02b33fcb48d7bf5682d3967306f5621abdf' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || '4d220e9dc34adcc72e4cd742a21c37ce5f029be6' }}
+          ref: ${{ inputs.runtime_ref || 'f537a02b33fcb48d7bf5682d3967306f5621abdf' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
