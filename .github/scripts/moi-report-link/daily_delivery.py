@@ -20,7 +20,7 @@ from cloud_daily import DailyAPI, WORKSPACE, json_bytes, verify_rag
 from cloud_publish import verify_batch
 from resilient_storage import Objects, SignedObjects, verify_login_free
 from api_port_review import llm_calls
-from pipeline_telemetry import span, error_fields
+from pipeline_telemetry import span, error_fields, emit
 from review_model import is_kimi_model, resolve_review_model
 
 LOCAL = dt.timezone(dt.timedelta(hours=8))
@@ -154,9 +154,20 @@ def check_bundle(api, objects, prefix, date):
     if content_recovery:
         require('KB 入库与原生最终引用待平台恢复'.encode() in main,
                 'delivery_content_recovery_notice_missing')
+    comparison = None
+    if source.get('component_vulnerability_diff'):
+        try:
+            from component_vulnerability_diff import delivery_proof
+            require(b'id="component-diff"' in main, 'delivery_component_diff_report_missing')
+            comparison = delivery_proof(api, objects, source, date, files)
+        except Exception as exc:
+            error = str(exc) if re.fullmatch(r'[a-z][a-z0-9_]{0,100}', str(exc)) else type(exc).__name__
+            emit('component_vulnerability_diff_delivery_fallback', error=error)
+            source = dict(source)
+            source.pop('component_vulnerability_diff', None)
     return dict(root=root, receipt=r, source=source, api_results=api_results,
                 publication_sha256=sha(receipt_raw), pages_verified=len(pages),
-                content_recovery=content_recovery)
+                content_recovery=content_recovery, component_diff=comparison)
 
 
 def export_ready(api, objects, prefix, date):
@@ -169,8 +180,11 @@ def export_ready(api, objects, prefix, date):
                        content_recovery=bundle['content_recovery'],
                        knowledge_ingestion_verified=not bundle['content_recovery'],
                        verified_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
+        if bundle.get('component_diff') is not None:
+            pointer['component_vulnerability_diff'] = bundle['source']['component_vulnerability_diff']
         _, saved = create_once(objects, 'daily/' + date.replace('-', '') + '/ready.json', pointer)
-        require(all(saved.get(k) == pointer[k] for k in REPORT_IDENTITY_FIELDS), 'daily_ready_conflict')
+        keys = REPORT_IDENTITY_FIELDS + tuple(k for k in ('component_vulnerability_diff',) if k in pointer)
+        require(all(saved.get(k) == pointer[k] for k in keys), 'daily_ready_conflict')
         return pointer
 
 
@@ -197,6 +211,10 @@ def compose(bundle, date):
     if r.get('content_recovery') is True:
         lines.append('KB 入库与原生最终引用待平台恢复，本报告为同批内容恢复版，非完整链路验收。')
     content = '\n'.join(lines)
+    comparison = bundle.get('component_diff') or source.get('component_vulnerability_diff')
+    if comparison:
+        from component_vulnerability_message import append_comparison
+        content = append_comparison(content, comparison)
     require(len(content.encode()) <= 4096, 'delivery_message_exceeds_limit')
     return content
 
@@ -383,7 +401,7 @@ class RecoveryObjects:
 
 
 def report_identity(pointer):
-    return {k: pointer[k] for k in REPORT_IDENTITY_FIELDS if k in pointer}
+    return {k: pointer[k] for k in REPORT_IDENTITY_FIELDS + ('component_vulnerability_diff',) if k in pointer}
 
 
 def validate_claim(claim, date, pointer=None):

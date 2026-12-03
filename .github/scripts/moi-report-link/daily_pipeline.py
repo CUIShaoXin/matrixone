@@ -13,6 +13,7 @@ from api_port_review import Job,REPOS,review_repository as api_review,publish_re
 from source_code_review import review_repository as code_review
 from cloud_publish import verify_batch
 from combined_renderer import render,build_focus
+from component_vulnerability_diff import apply_optional as apply_component_diff
 from pipeline_telemetry import span,error_fields
 from resilient_storage import verify_login_free
 
@@ -52,6 +53,12 @@ def scan_components(runner,archives,on_failure):
     return results
 
 
+def baseline_history_allowed(previous, date):
+    last = (previous or {}).get('last_comparison') or {}
+    return previous is None or (last.get('baseline') is True and last.get('date') == date
+                                and last.get('ledger_revision') == 1)
+
+
 def knowledge_preflight(api):
     """Fail before expensive scanning when the existing KB read plane is down."""
     with span('knowledge_read_preflight'):
@@ -82,7 +89,7 @@ def main():
     out=Path('out/pipeline');out.mkdir(parents=True,exist_ok=True)
     try:
         require(os.environ.get('MATRIX_EXPECTED_REPORT_DATE',date)==date,'pipeline_expected_date_mismatch')
-        require(re.fullmatch('[A-Za-z0-9_-]{1,80}',run_id) and mode in ('archives','reviews','full','maintenance'),'invalid_pipeline_input')
+        require(re.fullmatch('[A-Za-z0-9_-]{1,80}',run_id) and mode in ('archives','reviews','full','maintenance','component-diff'),'invalid_pipeline_input')
         api=DailyAPI(os.environ['MOI_API_KEY']);objects=preflight.Objects.from_workspace(api)
         if mode == 'maintenance':
             from review_conversations import probe as review_conversation_probe
@@ -124,7 +131,30 @@ def main():
                     proof=archives[repo.name]
                     require(proof['report_date']==date and proof['repository']=='matrixorigin/'+repo.name and proof['daily_cloud_download_verified'] and proof['minio_readback_verified'],'pipeline_archive_identity_mismatch')
             commits={r:p['commit'] for r,p in archives.items()};status['commits']=commits
-            if mode=='archives':status.update(status='passed',same_batch_end_to_end_passed=False,archives_verified=True)
+            if mode=='component-diff':
+                from component_vulnerability_diff import read_optional,LEDGER_KEY
+                require(os.environ.get('MATRIX_COMPONENT_VULNERABILITY_DIFF')=='true','component_diff_feature_required')
+                previous,_,_=read_optional(objects,LEDGER_KEY)
+                require(baseline_history_allowed(previous,date),'component_diff_baseline_already_exists')
+                component_journal=open_journal(objects,prefix+'/components/checkpoint.json',dict(date=date,scope='three-repositories',run_id=run_id,prefix=prefix+'/components',archives=archives,commits=commits,sent=False))
+                require(component_journal.value['archives']==archives,'component_resume_archive_mismatch')
+                runner=Runner(api,objects,component_journal)
+                def component_failure(repo,exc):
+                    failure=dict(stage='components',repository=repo,**error_fields(exc),at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
+                    if re.fullmatch('[a-z][a-z0-9_]{0,100}',str(exc)):failure['safe_code']=str(exc)
+                    root.value.setdefault('failures',[]).append(failure);root.save()
+                with span('three_repository_component_scan'):
+                    results=scan_components(runner,archives,component_failure)
+                content_recovery=any(value.get('content_recovery') is True for value in results.values())
+                batch=dict(schema='matrix_daily_acceptance_v1',date=date,workspace=WORKSPACE,knowledge_base_id=80001,results=results,three_repository_reports_accepted=True,single_repository_test=False,daily_cloud_download_verified=True,content_recovery=content_recovery,sent=False,daily_automation_ready=False)
+                files={(r,k):api.file(v['artifacts'][k]['file_id']) for r,v in results.items() for k in ('employee','details','osv')}
+                verify_batch(batch,files,date)
+                comparison=apply_component_diff(objects,batch,files,date)
+                require(comparison['applied'] and comparison['daily']['baseline'] is True,'component_diff_baseline_failed')
+                status.update(status='passed',same_batch_end_to_end_passed=False,baseline_only=True,
+                              publication_omitted=True,ready_omitted=True,content_recovery=content_recovery,
+                              component_vulnerability_diff=comparison['source'])
+            elif mode=='archives':status.update(status='passed',same_batch_end_to_end_passed=False,archives_verified=True)
             else:
                 review_journal=open_journal(objects,prefix+'/reviews/checkpoint.json',dict(date=date,scope='three-repositories',run_id=run_id,prefix=prefix+'/reviews',commits=commits,issues=[],events=[],unified_current_batch=True,source_id=None,source_sha256=None))
                 require(review_journal.value['commits']==commits,'review_resume_commit_mismatch')
@@ -167,11 +197,14 @@ def main():
                 else:
                     files={(r,k):api.file(v['artifacts'][k]['file_id']) for r,v in results.items() for k in ('employee','details','osv')}
                     verify_batch(batch,files,date)
+                    comparison=apply_component_diff(objects,batch,files,date)
                     job.component_osv={r:json.loads(files[(r,'osv')]) for r in REPOS}
                     with span('component_focus_summary'):
                         focus=build_focus(job,batch,files)
-                    page,ncomp,ncode=render(batch,files,code,focus=focus)
+                    page,ncomp,ncode=render(batch,files,code,focus=focus,comparison_html=comparison['html'])
                     source=dict(schema='matrix_unified_scan_source_v1',report_date=date,scope='three-repositories',run_id=run_id,commits=commits,source_acceptance=batch,component_focus=focus,code_review=dict(model=review_journal.value['review_model'],repositories=code),component_focus_count=ncomp,code_findings=ncode,kb_marker_retrieved=not content_recovery,content_recovery=content_recovery,knowledge_ingestion_verified=not content_recovery,sent=False)
+                    if comparison['applied']:
+                        source['component_vulnerability_diff']=comparison['source']
                     body=json_bytes(source);job.store('same-batch-source.json',body)
                     artifact=review_journal.value.get('source_artifact')
                     if artifact:require(api.file(artifact['file_id'])==body,'pipeline_source_artifact_mismatch')
@@ -190,6 +223,8 @@ def main():
                                   publication_file_id=root.value['publication_file_id'],component_focus_count=ncomp,code_findings=ncode,
                                   api_port_findings=receipt['added_findings'],kb_verified=not content_recovery,
                                   knowledge_ingestion_verified=not content_recovery,minio_login_free_verified=True)
+                    if comparison['enabled']:
+                        status['component_vulnerability_diff']=comparison['source']
         if mode=='full' and (status.get('same_batch_end_to_end_passed') or status.get('content_recovery_ready')):
             require(dt.datetime.now(preflight.LOCAL).date().isoformat()==date,'pipeline_date_changed')
             from daily_delivery import export_ready
