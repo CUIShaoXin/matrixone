@@ -68,7 +68,9 @@ jobs:
           MATRIX_SCHEDULED_BATCH: ${{ github.event_name == 'schedule' }}
           MATRIX_CONTENT_RECOVERY: ${{ inputs.content_recovery && 'true' || 'auto' }}
           MATRIX_KB_INGESTION_DEADLINE_SECONDS: ${{ inputs.content_recovery && '1' || '1800' }}
-          MATRIX_COMPONENT_VULNERABILITY_DIFF: ${{ inputs.component_vulnerability_diff && 'true' || 'false' }}
+          # Schedule triggers have no dispatch inputs. Enable the reviewed
+          # feature there explicitly while preserving the manual kill switch.
+          MATRIX_COMPONENT_VULNERABILITY_DIFF: ${{ (github.event_name == 'schedule' || inputs.component_vulnerability_diff) && 'true' || 'false' }}
           MATRIX_COMPONENT_DIFF_OVERDUE_DAYS: ${{ inputs.component_diff_overdue_days || '7' }}
         run: python3 .github/scripts/moi-report-link/daily_supervisor.py scan ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
       - name: Retain safe timings and status
