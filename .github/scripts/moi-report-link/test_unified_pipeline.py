@@ -148,6 +148,33 @@ class UnifiedTests(unittest.TestCase):
   with patch('combined_renderer.subprocess.run',side_effect=AssertionError('legacy parser must not run')):
    page,count,findings=render(batch,{('matrixone','osv'):scan},code,focus=focus)
   self.assertEqual((count,findings),(1,0));self.assertIn('核对实际路径'.encode(),page)
+ def test_daily_focus_recovery_requires_original_batch_and_model_failure(self):
+  from types import SimpleNamespace
+  from unittest.mock import Mock
+  from combined_renderer import build_focus
+  repos=('matrixone','taas','matrixflow')
+  expected=dict(date='2026-12-09',components=[
+   dict(repo=repo,name=f'component-{i}',advisories=[dict(id=f'GHSA-{i}')])
+   for i,repo in enumerate(repos+repos[:2])])
+  attempts=[dict(status='completed',task_id=f'task-{i}',parser_error='focus_actual_kimi_missing')
+            for i in range(2)]
+  state=dict(run_id='daily-20261209',commits=dict.fromkeys(repos,'a'*40),
+             model_tasks={'matrixflow_component_focus_v1':dict(attempts=attempts)})
+  job=SimpleNamespace(state=state,store=Mock())
+  with patch('combined_renderer.focus_inputs',return_value=expected), \
+       patch('kimi_recovery.run_review',side_effect=ValueError('model_recovery_attempts_exhausted')):
+   cards=build_focus(job,{}, {})
+   self.assertEqual(len(cards),5)
+   self.assertEqual({card['repo'] for card in cards},set(repos))
+   self.assertIn('GHSA-0',cards[0]['risk'])
+   self.assertEqual(job.store.call_args.args[0],'component-focus-recovery.json')
+   self.assertTrue(all(call.args[0]!='component-focus-model-proof.json' for call in job.store.call_args_list))
+   attempts[0]['parser_error']='focus_quote_mismatch'
+   with self.assertRaisesRegex(ValueError,'focus_recovery_model_evidence_mismatch'):
+    build_focus(job,{}, {})
+   state['run_id']='daily-20261208'
+   with self.assertRaisesRegex(ValueError,'focus_recovery_batch_mismatch'):
+    build_focus(job,{}, {})
  def test_exact_active_volume_dispatch_projection_waits_without_reappend(self):
   class API:
    @staticmethod
