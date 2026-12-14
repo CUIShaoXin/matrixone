@@ -135,6 +135,55 @@ class RootConversationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'deadline_exceeded'):self.run_model(job)
         self.assertEqual(api.requests,[]);self.assertEqual(len(api.posts),1)
 
+    def test_december_14_resumes_the_reserved_taas_request_once(self):
+        api, job = self.job()
+        job.state.update(date='2026-12-14', run_id='daily-20261214',
+                         prefix='receipts/20261214/pipeline-daily-20261214/reviews',
+                         commits={'taas': 'a' * 40})
+        original_store = job.store
+        reservations = {}
+
+        def reserve(objects, key, value):
+            reservations[key] = copy.deepcopy(value)
+            return True, value
+
+        def unavailable(name, value):
+            if name.endswith('-conversation.json'):
+                raise ValueError('moi_http_404')
+            original_store(name, value)
+
+        def review():
+            return run_isolated_review(job, 'taas', 'final_v2', 'source', 'prompt',
+                                       lambda task: task['id'], poll_seconds=0)
+
+        job.store = unavailable
+        with patch('daily_delivery.create_once', side_effect=reserve):
+            with self.assertRaisesRegex(ValueError, 'moi_http_404'):
+                review()
+        job.store = original_store
+        saved = job.state['model_tasks']['taas_final_v2']
+        saved['started_epoch'] = 0
+        planned = copy.deepcopy(saved)
+        with patch('daily_delivery.read_json', side_effect=lambda objects, key: reservations[key]), \
+             patch('daily_delivery.create_once') as create:
+            task_id = review()
+        self.assertTrue(task_id.startswith('art-'))
+        create.assert_not_called()
+        self.assertEqual(saved['started_epoch'], 0)
+        self.assertEqual([r[0] for r in api.requests], ['message/send'])
+        self.assertEqual(api.requests[0][2], planned['attempts'][0]['request_id'])
+        self.assertEqual(len(api.posts), 1)
+
+        # A reserved inference must be fetched by identity even after its
+        # budget expires. Neither its conversation nor inference is submitted again.
+        saved.pop('task_id')
+        saved['attempts'][0].pop('task_id')
+        saved['recovery_started_epoch'] = 0
+        with patch('daily_delivery.read_json') as read:
+            self.assertEqual(review(), task_id)
+        read.assert_not_called()
+        self.assertEqual([r[0] for r in api.requests], ['message/send', 'tasks/get'])
+
     def test_completed_legacy_task_keeps_original_context_and_no_conversation_create(self):
         api, job = self.job()
         from kimi_recovery import run_review

@@ -6,6 +6,7 @@ an uncertain result is only read back. This is not an auth-failure retry path.
 import copy
 import hashlib
 import json
+import time
 import urllib.error
 import uuid
 
@@ -113,7 +114,59 @@ def run_isolated_review(job, repo, phase, context, prompt, parser, **kwargs):
     # A legacy pending submission is recovered by its original request identity;
     # an existing failed auth task remains terminal and is never replaced here.
     kwargs['recover_pending_submission'] = True
-    return run_review(ReviewJob(job, repo, phase), repo, phase, context, prompt, parser, **kwargs)
+    isolated = ReviewJob(job, repo, phase)
+    restore_december_14_pre_submission_window(isolated, repo, phase, context, prompt,
+                                              kwargs.get('deadline_seconds', 1800))
+    return run_review(isolated, repo, phase, context, prompt, parser, **kwargs)
+
+
+def restore_december_14_pre_submission_window(job, repo, phase, context, prompt, deadline_seconds):
+    """Resume the one pre-submission TaaS checkpoint affected by a read 404."""
+    state = job.state
+    if (state.get('date'), state.get('run_id'), state.get('prefix'), repo, phase) != (
+        '2026-12-14', 'daily-20261214', 'receipts/20261214/pipeline-daily-20261214/reviews',
+        'taas', 'final_v2',
+    ):
+        return
+    key = repo + '_' + phase
+    review = state.get('model_tasks', {}).get(key, {})
+    started = review.get('started_epoch')
+    if (review.get('status') != 'planned' or review.get('task_id') or started is None
+            or time.time() - started < deadline_seconds
+            or 'december_14_pre_submission_recovery' in review
+            or 'recovery_started_epoch' in review):
+        return
+    attempts = review.get('attempts', [])
+    if len(attempts) != 1:
+        return
+    attempt = attempts[0]
+    root = attempt.get('root_conversation', {})
+    if (attempt.get('status') != 'planned' or attempt.get('task_id')
+            or attempt.get('submission_reserved') or 'request_sha256' in attempt
+            or root.get('creation_reserved') is not True):
+        return
+
+    context_sha = hashlib.sha256(context.encode()).hexdigest()
+    contract_sha = hashlib.sha256(prompt.encode()).hexdigest()
+    require((review.get('context_sha256'), review.get('contract_sha256')) ==
+            (context_sha, contract_sha), 'model_context_or_contract_changed')
+    request_id = str(uuid.uuid5(uuid.NAMESPACE_URL, '/'.join(
+        (state['prefix'], key, context_sha, contract_sha, '0'))))
+    require(attempt.get('number') == 1 and attempt.get('request_id') == request_id,
+            'model_pending_request_identity_mismatch')
+
+    from daily_delivery import read_json
+    cid = str(uuid.uuid5(uuid.NAMESPACE_URL, WORKSPACE + '/matrix-source-review/' + request_id))
+    reservation = read_json(job.objects, 'recoveries/review-conversations/' + cid + '.json')
+    require(reservation == root.get('plan'), 'review_conversation_reservation_conflict')
+    require(job.api.conversation(attempt) == cid, 'review_conversation_identity_mismatch')
+    # Preserve the original deadline and arm a single bounded recovery window.
+    # The regular submission path still reserves the immutable request before RPC.
+    stamp = time.time()
+    review['december_14_pre_submission_recovery'] = dict(
+        request_id=request_id, conversation_id=cid, started_epoch=stamp)
+    review['recovery_started_epoch'] = stamp
+    job.journal.save()
 
 
 def probe(api, objects, date, run_id):
