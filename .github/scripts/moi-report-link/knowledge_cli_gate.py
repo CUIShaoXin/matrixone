@@ -86,15 +86,37 @@ def events(task):
 
 
 def matches(call,targets):
-    from knowledge_cli_fulltext import command as full_command
+    from knowledge_cli_fulltext import command as full_command, product_command
     args=call.get('arguments',{})
     return (call.get('toolId')=='mcp__moi-tools__bash' and isinstance(args,dict) and
-            args.get('command') in (command(targets),command_v2(targets),full_command(targets)) and set(args)<= {'command','timeout'} and
+            args.get('command') in (command(targets),command_v2(targets),full_command(targets),product_command(targets)) and set(args)<= {'command','timeout'} and
             ('timeout' not in args or (type(args['timeout']) is int and (1<=args['timeout']<=300 or args['timeout']==600))))
 
 
+def attached_receipt(calls, results, selection, refs, size):
+    receipt = selection.get('citation_receipt_id')
+    tool = 'mcp__moi-tools__select_final_sources'
+    ids = [cid for cid, call in calls.items() if call.get('toolId') == tool]
+    if not isinstance(receipt, str) or not receipt or len(ids) != 1:
+        return False
+    cid = ids[0]
+    result = results.get(cid, {})
+    if (calls[cid].get('arguments') != {'citation_receipt_id': receipt}
+            or result.get('toolId') != tool):
+        return False
+    output = result.get('output', {})
+    if not isinstance(output, dict) or not all(output.get(k) is True for k in ('ok','accepted','selected')):
+        return False
+    sources = output.get('sources', [])
+    def identity(row):
+        return (row.get('file_id'), row.get('semantic_model_id'), row.get('artifact_id'),
+                tuple(row.get('chunk_ids', [])))
+    return (output.get('source_count') == len(sources) == len(refs) == size
+            and {identity(r) for r in sources} == {identity(r) for r in refs})
+
+
 def verify(task,targets):
-    from knowledge_cli_fulltext import command as full_command,SCHEMA as FULL_SCHEMA
+    from knowledge_cli_fulltext import command as full_command,SCHEMA as FULL_SCHEMA,product_command,PRODUCT_SCHEMA
     if task.get('status',{}).get('state')!='completed':raise ValueError('rag_audit_not_completed')
     expected=command(targets);calls,results=events(task);proofs=[]
     for cid,call in calls.items():
@@ -110,6 +132,7 @@ def verify(task,targets):
         except (KeyError,ValueError,TypeError):continue
         selected_schema=SCHEMA_V2 if call['arguments']['command']==command_v2(targets) else SCHEMA
         if call['arguments']['command']==full_command(targets):selected_schema=FULL_SCHEMA
+        if call['arguments']['command']==product_command(targets):selected_schema=PRODUCT_SCHEMA
         if data.get('schema')!=selected_schema:continue
         searches=data.get('searches',[]);selection=data.get('selection',{})
         if selection.get('accepted') is not True or selection.get('count')!=len(targets) or not selection.get('call_id'):continue
@@ -119,6 +142,7 @@ def verify(task,targets):
             meta=artifact.get('metadata',{})
             if meta.get('tool')=='select_final_sources' and meta.get('cite_then_write') is True:
                 refs=meta.get('source_refs',[])
+        if selected_schema==PRODUCT_SCHEMA and not attached_receipt(calls,results,selection,refs,len(targets)):continue
         if {r.get('file_id') for r in refs}!={t['file_id'] for t in targets}:continue
         found=[]
         for target in targets:
@@ -127,7 +151,7 @@ def verify(task,targets):
                         s.get('n')==len(s['p']) and s.get('a') and s.get('c')]
             if len(candidates)!=1:break
             hit=candidates[0]
-            if selected_schema==FULL_SCHEMA:
+            if selected_schema in (FULL_SCHEMA,PRODUCT_SCHEMA):
                 if hit.get('read_protocol') not in ('search_complete_preview','search_then_full_read_evidence'):break
                 if type(hit.get('content_chars')) is not int or hit['content_chars']<len(hit['p']):break
                 digest=hit.get('content_sha256','')

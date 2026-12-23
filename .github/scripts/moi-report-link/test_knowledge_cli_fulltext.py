@@ -80,4 +80,36 @@ class FullTextTests(unittest.TestCase):
  def test_active_old_task_blocks_new_audit(self):
   job=types.SimpleNamespace(state=dict(commits={'repo':'sha'},model_tasks={'repo_kb_files_scope_cli_v2':dict(started_epoch=100,attempts=[dict(task_id='old')])}),api=types.SimpleNamespace(rpc=lambda *args:dict(status=dict(state='working'))))
   with self.assertRaisesRegex(ValueError,'still_active'):audit(job,TARGETS,'files')
+ def product_task(self):
+  from knowledge_cli_fulltext import product_command,PRODUCT_SCHEMA
+  v=self.full_task()
+  cmd=product_command(TARGETS)
+  self.assertIn("'semantic_model_id':80001,'keywords'",cmd)
+  self.assertIn("'--index'",cmd)
+  self.assertNotIn("'--indices'",cmd)
+  v['history'][0]['arguments']['command']=cmd
+  out=v['history'][1]['output']['output']
+  data=json.loads(out['stdout']);data['schema']=PRODUCT_SCHEMA
+  data['selection']['citation_receipt_id']='original'
+  out['stdout']=json.dumps(data)
+  tool='mcp__moi-tools__select_final_sources'
+  refs=copy.deepcopy(v['artifacts'][0]['metadata']['source_refs'])
+  v['history'] += [dict(type='moi.tool.call',toolId=tool,callId='final',arguments=dict(citation_receipt_id='original')),
+                   dict(type='moi.tool.result',toolId=tool,callId='final',output=dict(ok=True,accepted=True,selected=True,source_count=2,sources=refs))]
+  return v
+ def test_product_receipt_must_be_attached_to_same_turn(self):
+  self.assertEqual(len(verify(self.product_task(),TARGETS)),2)
+  for mutate in (lambda h:h.pop(),lambda h:h[2]['arguments'].update(citation_receipt_id='other'),
+                 lambda h:h[3]['output'].update(selected=False),
+                 lambda h:h[3]['output']['sources'][0].update(file_id='other'),
+                 lambda h:h[3]['output']['sources'][1].update(chunk_ids=['wrong'])):
+   v=self.product_task();mutate(v['history'])
+   with self.assertRaises(ValueError):verify(v,TARGETS)
+ def test_existing_full_v1_command_unchanged(self):
+  job=types.SimpleNamespace(state=dict(commits={'repo':'sha'},model_tasks={'repo_kb_files_scope_cli_full_v1':dict(validation_budget_seconds=1200)}))
+  with patch('kimi_recovery.run_review',return_value='proof') as run:
+   audit(job,TARGETS,'files')
+   self.assertEqual(run.call_args.args[2],'kb_files_scope_cli_full_v1')
+   self.assertTrue(run.call_args.args[4].endswith(command(TARGETS)))
+
 if __name__=='__main__':unittest.main()

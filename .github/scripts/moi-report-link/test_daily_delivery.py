@@ -14,7 +14,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_final_audit_accepts_one_immutable_v2_or_v3_task_but_never_ambiguous_tasks(self):
         commits={r:'a'*40 for r in d.REPOS};repo=sorted(commits)[0]
-        for version in ('v2','v3'):
+        for version in ('v2','v3','cli_full_v1','cli_full_v2'):
             self.assertEqual(d.final_kb_task({repo+'_kb_final_report_scope_'+version:{'task_id':'task'}},commits),{'task_id':'task'})
         for tasks in ({},
                       {'other_kb_final_report_scope_v3':{'task_id':'task'}},
