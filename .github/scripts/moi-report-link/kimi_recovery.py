@@ -28,7 +28,11 @@ def empty_runtime_failure(task):
     # runtime bookkeeping and cannot prove that any requested action ran.
     if task.get('status', {}).get('state') != 'failed': return False
     reason = task.get('metadata', {}).get('reason_display', {}).get('i18n_key')
-    if reason != 'reason.agent_runtime.finish.error' or task.get('history'): return False
+    return reason == 'reason.agent_runtime.finish.error' and title_only(task)
+
+
+def title_only(task):
+    if task.get('history'): return False
     artifacts = task.get('artifacts', [])
     return bool(artifacts) and all(
         a.get('name') == 'session_title' and
@@ -37,6 +41,24 @@ def empty_runtime_failure(task):
             p.get('kind') == 'data' and p.get('data', {}).get('type') == 'agent.session_title'
             for p in a['parts'])
         for a in artifacts)
+
+
+def summary_provider_outage(task):
+    """A title and progress events are not a completed bulletin summary."""
+    reason = task.get('metadata', {}).get('reason_display', {}).get('i18n_key')
+    if (task.get('status', {}).get('state') != 'failed' or
+            reason != 'reason.agent_runtime.provider_unavailable' or
+            task.get('history') or (task.get('artifacts') and not title_only(task))):
+        return False
+    parts = task['status'].get('message', {}).get('parts', [])
+    for part in parts:
+        data = part.get('data', {})
+        if part.get('kind') != 'data' or (data.get('type'), data.get('status')) not in {
+                ('matrixflow.explore.llm_call', 'started'),
+                ('matrixflow.explore.llm_call', 'running'),
+                ('moi.progress', 'running'), ('moi.progress', 'failed')}:
+            return False
+    return True
 
 
 def authorization_failed(task):
@@ -131,6 +153,13 @@ def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadli
                         raise ValueError('model_recovery_attempts_exhausted')
                     saved['model_route_recovery_used']=True
                     job.journal.save()
+                if phase == 'component_focus_v1' and attempts:
+                    delay = attempts[-1].get('retry_after_epoch', 0) - time.time()
+                    if delay > 0:
+                        if delay > 60:
+                            raise ValueError('summary_retry_clock_invalid')
+                        time.sleep(delay)
+                        continue
                 if review_model is None:
                     from review_model import resolve_review_model
                     review_model = resolve_review_model(job.api)
@@ -215,9 +244,14 @@ def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadli
                     reason = ('stream_transport' if interrupted(task) else
                               'empty_runtime_failure' if recover_empty_runtime_failure and empty_runtime_failure(task) else
                               'authorization_failed' if authorization_failed(task) else None)
+                    if phase == 'component_focus_v1' and summary_provider_outage(task):
+                        if len(attempts) >= max_attempts:
+                            raise ValueError('model_recovery_attempts_exhausted')
+                        reason = 'summary_provider_unavailable'
+                        attempt.setdefault('retry_after_epoch', time.time() + 60)
                     if reason is None: raise ValueError('model_terminal_nonrecoverable')
                     attempt.update(retry_authorized=True,recovery_reason=reason)
-                    if revalidating:
+                    if revalidating and reason != 'summary_provider_unavailable':
                         recovery_started_epoch=saved.setdefault('recovery_started_epoch',time.time())
                     job.journal.save()
                     job.issue(key,reason,'Terminal task retained; next bounded attempt uses same source and Kimi K3')

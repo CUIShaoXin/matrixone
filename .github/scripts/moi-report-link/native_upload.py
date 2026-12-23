@@ -3,6 +3,8 @@ import datetime as dt
 import hashlib
 import json
 import uuid
+import time
+import urllib.error
 
 from resilient_storage import SignedObjects
 
@@ -44,8 +46,22 @@ def create_once(objects, key, value):
         return False, read_json(objects, key)
 
 
+def report_readback(api, name, fid):
+    # Catalog replicas may briefly return 404 after a successful create.
+    # Only GET the original file. Never repeat the upload or creation request.
+    report = name.startswith(('matrix-same-batch-source-', 'matrix-api-port-publication-'))
+    for delay in ((0, 2, 5, 10) if report else (0,)):
+        if delay:
+            time.sleep(delay)
+        try:
+            return api.file(fid)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404 or not report or delay == 10:
+                raise
+
+
 def checked_file(api, artifact):
-    raw = api.file(artifact['file_id'])
+    raw = report_readback(api, artifact.get('name', ''), artifact['file_id'])
     require(len(raw) == artifact['bytes'] and sha(raw) == artifact['sha256'],
             'native_upload_readback_mismatch')
     return raw
@@ -65,7 +81,7 @@ def exact_file(api, name, raw, volume_id=130001):
     fid = rows[0].get('file_id', rows[0].get('id'))
     artifact = dict(file_id=fid, bytes=len(raw), sha256=sha(raw),
                     readback_verified=True, name=name)
-    require(api.file(fid) == raw, 'native_upload_existing_bytes_mismatch')
+    require(report_readback(api, name, fid) == raw, 'native_upload_existing_bytes_mismatch')
     return artifact
 
 
