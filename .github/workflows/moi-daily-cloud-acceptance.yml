@@ -18,7 +18,7 @@ on:
       runtime_ref:
         description: Reviewed immutable runtime revision
         required: true
-        default: f537a02b33fcb48d7bf5682d3967306f5621abdf
+        default: 331401d8ec6cfc69687cdc7bd143f20e669a31e8
       resume_run_id:
         description: Same-day checkpoint only; blank starts the daily batch on schedule
         required: false
@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || 'f537a02b33fcb48d7bf5682d3967306f5621abdf' }}
+          ref: ${{ inputs.runtime_ref || '331401d8ec6cfc69687cdc7bd143f20e669a31e8' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
@@ -73,6 +73,11 @@ jobs:
           MATRIX_COMPONENT_VULNERABILITY_DIFF: ${{ (github.event_name == 'schedule' || inputs.component_vulnerability_diff) && 'true' || 'false' }}
           MATRIX_COMPONENT_DIFF_OVERDUE_DAYS: ${{ inputs.component_diff_overdue_days || '7' }}
         run: python3 .github/scripts/moi-report-link/daily_supervisor.py scan ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
+      - name: Deliver verified late daily report through the existing claim
+        if: success() && (github.event_name == 'schedule' || (inputs.mode == 'full' && startsWith(inputs.resume_run_id, 'daily-'))) && env.MATRIX_RUNTIME_SHA == '331401d8ec6cfc69687cdc7bd143f20e669a31e8'
+        env:
+          MOI_API_KEY: ${{ secrets.MOI_API_KEY }}
+        run: python3 .github/scripts/moi-report-link/late_report.py
       - name: Retain safe timings and status
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -94,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || 'f537a02b33fcb48d7bf5682d3967306f5621abdf' }}
+          ref: ${{ inputs.runtime_ref || '331401d8ec6cfc69687cdc7bd143f20e669a31e8' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
