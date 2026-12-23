@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 import daily_delivery as delivery
+import daily_supervisor as supervisor
 
 
 def eligible(status, now):
@@ -32,8 +33,15 @@ def handoff(status, now):
                      'late_report_pointer_mismatch')
     # The normal sender rechecks the bundle, release time and global claim.
     # Even if another worker wins between reads, only the claim owner can send.
-    os.environ['MATRIX_EXPECTED_REPORT_DATE'] = date
-    return delivery.main()
+    def invoke_daily(kind, env, timeout, out):
+        # Do not start a new day's delivery if midnight passed during preflight.
+        delivery.require(env['MATRIX_EXPECTED_REPORT_DATE'] == date,
+                         'late_report_day_changed')
+        return supervisor.invoke(kind, env, timeout, out)
+
+    result = supervisor.supervise('deliver', run=invoke_daily)
+    print(json.dumps(result))
+    return 0 if result['status'] == 'passed' else 1
 
 
 if __name__ == '__main__':

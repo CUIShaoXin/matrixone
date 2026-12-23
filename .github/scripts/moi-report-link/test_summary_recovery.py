@@ -137,12 +137,34 @@ class LateReport(unittest.TestCase):
         with patch.dict(os.environ,MOI_API_KEY='test'), patch('late_report.delivery.DailyAPI'), \
                 patch('late_report.delivery.Objects.from_workspace'), \
                 patch('late_report.delivery.read_json') as read, \
-                patch('late_report.delivery.main',return_value=0) as send:
+                patch('late_report.supervisor.supervise',return_value={'status':'passed'}) as send:
             read.return_value = dict(self.status,publication_file_id='different')
             with self.assertRaisesRegex(Exception,'late_report_pointer_mismatch'):
                 handoff(self.status,self.now)
             send.assert_not_called()
             read.return_value = self.status
             self.assertEqual(handoff(self.status,self.now),0)
-            self.assertEqual(os.environ['MATRIX_EXPECTED_REPORT_DATE'],self.status['date'])
-            send.assert_called_once_with()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args, ('deliver',))
+            with self.assertRaisesRegex(ValueError,'late_report_day_changed'):
+                send.call_args.kwargs['run']('deliver',{'MATRIX_EXPECTED_REPORT_DATE':'2026-12-24'},10,None)
+
+    def test_late_history_change_retries_delivery_only(self):
+        import os
+        import tempfile
+        from late_report import handoff
+        from daily_supervisor import supervise
+        calls = []
+        def invoke(kind, env, timeout, out):
+            calls.append((kind, env['MATRIX_EXPECTED_REPORT_DATE']))
+            if len(calls) == 1:
+                return dict(status='failed', safe_code='delivery_history_pagination_changed')
+            return dict(status='sent_verified')
+        with tempfile.TemporaryDirectory() as out, patch.dict(os.environ,MOI_API_KEY='test'), \
+                patch('late_report.delivery.DailyAPI'), patch('late_report.delivery.Objects.from_workspace'), \
+                patch('late_report.delivery.read_json',return_value=self.status), \
+                patch('late_report.supervisor.invoke',side_effect=invoke), \
+                patch('late_report.supervisor.supervise', side_effect=lambda *a,**kw: supervise(
+                    *a, **kw, now=lambda:self.now, sleep=lambda _:None, out=out)):
+            self.assertEqual(handoff(self.status,self.now),0)
+        self.assertEqual(calls,[('deliver','2026-12-23')]*2)
