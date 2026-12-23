@@ -46,6 +46,18 @@ class InitialTriggerTests(unittest.TestCase):
         if path==gate.WORKFLOWS+'/'+gate.KB_WORKFLOW_ID:return dict(workflow=copy.deepcopy(self.definition))
         raise AssertionError(path)
     def run_recovery(self):return initial.recover(self.job,self.artifact,self.target,self.found,self.state,140002)
+    def test_one_shot_waits_without_volume_dispatch(self):
+        self.definition.update(execution_mode='one_shot',
+                               trigger_summary=dict(mode='one_shot',configured=True,enabled=True),
+                               default_values=dict(semantic_model_id=80001,source_ref=dict(volume_id=140002)))
+        self.assertFalse(self.run_recovery())
+        self.assertEqual(self.state['ingestion_deadline_epoch'],2000)
+        self.definition['default_values']['semantic_model_id']=999
+        with self.assertRaisesRegex(ValueError,'workflow_identity_mismatch'):
+            self.run_recovery()
+        self.assertFalse(self.posts)
+        self.assertFalse(self.remote)
+
     def test_one_original_trigger_then_observation_only(self):
         self.assertTrue(self.run_recovery());self.assertTrue(self.run_recovery())
         self.assertEqual(len(self.posts),1);self.assertEqual(self.state['ingestion_deadline_epoch'],2000)

@@ -91,6 +91,15 @@ def recover(job, artifact, target, found, state, volume_id):
         return False
     route = WORKFLOWS + '/' + KB_WORKFLOW_ID
     definition = job.api.data(job.api.request(route, timeout=min(15, fact_timeout(deadline)), retry=False))['workflow']
+    # Knowledge owns single-file scheduling. Never issue a volume dispatch
+    # for a queued one-shot job or replace the original ingestion deadline.
+    if (definition.get('id') == KB_WORKFLOW_ID and definition.get('status') == 'ready'
+            and definition.get('execution_mode') == 'one_shot'
+            and definition.get('latest_workflow_version_id')
+            and definition.get('trigger_summary') == dict(mode='one_shot', configured=True, enabled=True)
+            and definition.get('default_values', {}).get('semantic_model_id') == 80001
+            and definition.get('default_values', {}).get('source_ref', {}).get('volume_id') == volume_id):
+        return False
     if (definition.get('id') != KB_WORKFLOW_ID or definition.get('status') != 'ready'
             or definition.get('execution_mode') != 'volume_trigger'
             or definition.get('trigger_summary') != dict(mode='volume_trigger', configured=True, enabled=True, volume_id=volume_id)
@@ -189,7 +198,10 @@ def probe(api, objects, date, run_id):
             or facts[0].get('workflow_id') != KB_WORKFLOW_ID):
         raise ValueError('knowledge_initial_probe_execution_invalid')
     actual = api.data(api.request(WORKFLOWS + '/' + KB_WORKFLOW_ID + '/executions/' + facts[0]['execution_id'], timeout=15, retry=False))['execution']
-    if (actual.get('input_payload', {}).get('file_id') != artifact['file_id']
+    if facts[0].get('execution_mode') == 'one_shot':
+        from reliability_checks import verify_single_file
+        verify_single_file(job, artifact['file_id'], facts[0], actual, time.time()+30)
+    elif (actual.get('input_payload', {}).get('file_id') != artifact['file_id']
             or actual.get('input_payload', {}).get('volume_id') != 140002):
         raise ValueError('knowledge_initial_probe_execution_invalid')
     native = audit(job, [target], 'initial_processing_check')

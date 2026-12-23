@@ -21,7 +21,7 @@ class ReliabilitySmokeTests(unittest.TestCase):
         def request(path,*args,**kwargs):
             if 'offset=20' in path:raise AssertionError('unnecessary history scan')
             value=original(path,*args,**kwargs)
-            if 'executions?' in path:value['total']=2000
+            if '/executions?' in path:value['total']=2000
             return value
         # The second small page may be full in production; the matching row
         # must be returned before querying the next page or interpreting absence.
@@ -61,6 +61,31 @@ class ReliabilitySmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(Failure,'not_successful'):
                 checks.observed_file_execution(job,FID,None)
         self.assertEqual(api.posts,[])
+
+
+    def test_one_shot_requires_original_file_and_result(self):
+        api=FakeAPI();job=Job(api);api.job=job
+        fact=dict(workflow_id=checks.KB_WORKFLOW_ID,execution_id=OLD,status='completed',execution_mode='one_shot')
+        source=dict(kind='file',resource_type='file',file_id=FID,file_ids=[FID],volume_id=140002)
+        actual=dict(fact,input_payload=dict(semantic_model_id=80001),
+                    vars_payload=dict(knowledge_base_id=80001,source_ref=source))
+        recorded=dict(file_id=FID,volume_id=140002)
+        result=dict(fact,job_summary=dict(input=recorded))
+        def request(path,*args,**kwargs):
+            self.assertFalse(args)
+            if '/file-executions?' in path:return dict(executions=[fact],total=1)
+            if path.endswith('/'+OLD):return dict(execution=actual)
+            if path.endswith('/'+OLD+'/result'):return dict(result=result)
+            raise AssertionError(path)
+        with patch.object(api,'request',side_effect=request):
+            self.assertEqual(checks.observed_file_execution(job,FID,None),fact)
+            for obj,key,value in [(source,'file_ids',[FID,'extra']),(source,'file_id','different'),
+                                  (actual['input_payload'],'semantic_model_id',1),
+                                  (recorded,'volume_id',140003),(recorded,'file_id','other'),
+                                  (result,'status','failed')]:
+                with patch.dict(obj,{key:value}),self.assertRaisesRegex(Failure,'mismatch'):
+                    checks.observed_file_execution(job,FID,None)
+        self.assertFalse(api.posts)
 
 
 if __name__=='__main__':unittest.main()
