@@ -88,10 +88,11 @@ def knowledge_cli_process_failure(task):
     call = calls[0]
     arguments = call.get('arguments', {})
     command = arguments.get('command') if isinstance(arguments, dict) else None
+    cli_call = ("'moi-cli','semantic-model'" in command if isinstance(command, str) else False)
     if (call.get('toolId') != 'mcp__moi-tools__bash' or
             not isinstance(command, str) or
             not command.startswith("python3 - <<'MATRIX_KB_") or
-            "'moi-cli', 'semantic-model'" not in command):
+            not cli_call and "'moi-cli', 'semantic-model'" not in command):
         return False
     outer = results[0].get('output', {})
     if not isinstance(outer, dict) or outer.get('tool_id') != 'bash': return False

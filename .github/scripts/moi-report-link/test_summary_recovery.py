@@ -20,7 +20,7 @@ def cli_failure():
     result = task('failed', 'reason.agent_runtime.finish.error')
     result['artifacts'] = [dict(name='session_title', metadata=dict(data_type='agent.session_title'),
                                 parts=[dict(kind='data', data=dict(type='agent.session_title'))])]
-    command = "python3 - <<'MATRIX_KB_FULL_READ_ONLY'\ninvoke(['moi-cli', 'semantic-model', 'search'])"
+    command = "python3 - <<'MATRIX_KB_FULL_READ_ONLY'\ninvoke(['moi-cli','semantic-model','search'])"
     result['status']['message'] = dict(parts=[
         dict(kind='text', text='command failed'),
         dict(kind='data', data=dict(type='moi.tool.call', toolId='mcp__moi-tools__bash',
@@ -130,6 +130,10 @@ class SummaryRecovery(unittest.TestCase):
 
     def test_cli_failure_requires_exact_pre_citation_shape(self):
         self.assertTrue(knowledge_cli_process_failure(cli_failure()))
+        spaced = cli_failure()
+        spaced['status']['message']['parts'][1]['data']['arguments']['command'] = (
+            "python3 - <<'MATRIX_KB_FULL_READ_ONLY'\ninvoke(['moi-cli', 'semantic-model', 'search'])")
+        self.assertTrue(knowledge_cli_process_failure(spaced))
         for mutate in (lambda t: t['status'].update(state='completed'),
                        lambda t: t.update(history=[{}]),
                        lambda t: t['artifacts'].append(dict(name='output')),
