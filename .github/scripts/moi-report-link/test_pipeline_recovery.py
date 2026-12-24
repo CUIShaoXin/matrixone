@@ -186,6 +186,13 @@ class RecoveryTests(unittest.TestCase):
    bad=task('failed',reason);bad['artifacts']=artifacts;api=Model([bad])
    with self.assertRaisesRegex(ValueError,'nonrecoverable'):run_review(Job(api),'repo','audit','source','prompt',lambda t:t,poll_seconds=0,recover_empty_runtime_failure=opt)
    self.assertEqual(len(api.requests),1)
+ def test_empty_runtime_failure_never_retries_model_text_or_tool_output(self):
+  title=dict(name='session_title',metadata={'data_type':'agent.session_title'},parts=[dict(kind='data',data={'type':'agent.session_title'})])
+  bad=task('failed','reason.agent_runtime.finish.error');bad['artifacts']=[title]
+  bad['status']['message']=dict(parts=[dict(kind='text',text='command failed')])
+  api=Model([bad]);job=Job(api)
+  with self.assertRaisesRegex(ValueError,'nonrecoverable'):run_review(job,'repo','audit','source','prompt',lambda t:t,poll_seconds=0,recover_empty_runtime_failure=True)
+  self.assertEqual(len(api.requests),1)
  def test_empty_runtime_recovery_remains_bounded_after_expired_restart(self):
   bad=task('failed','reason.agent_runtime.finish.error');bad['artifacts']=[dict(name='session_title',metadata={'data_type':'agent.session_title'},parts=[dict(kind='data',data={'type':'agent.session_title'})])]
   api=Model([bad,bad,bad]);job=Job(api)

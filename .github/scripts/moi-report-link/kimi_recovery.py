@@ -28,7 +28,16 @@ def empty_runtime_failure(task):
     # runtime bookkeeping and cannot prove that any requested action ran.
     if task.get('status', {}).get('state') != 'failed': return False
     reason = task.get('metadata', {}).get('reason_display', {}).get('i18n_key')
-    return reason == 'reason.agent_runtime.finish.error' and title_only(task)
+    if reason != 'reason.agent_runtime.finish.error' or not title_only(task):
+        return False
+    # A tool result or model text means the request reached real work. Such a
+    # task needs its own failure classifier, never the empty-start retry path.
+    for part in task.get('status', {}).get('message', {}).get('parts', []):
+        data = part.get('data', {})
+        if part.get('kind') == 'text' or data.get('type') in {
+                'moi.tool.call', 'moi.tool.result'}:
+            return False
+    return True
 
 
 def title_only(task):
@@ -59,6 +68,38 @@ def summary_provider_outage(task):
                 ('moi.progress', 'running'), ('moi.progress', 'failed')}:
             return False
     return True
+
+
+def knowledge_cli_process_failure(task):
+    """Match only a failed immutable KB read command before citation."""
+    if task.get('status', {}).get('state') != 'failed': return False
+    reason = task.get('metadata', {}).get('reason_display', {}).get('i18n_key')
+    if reason != 'reason.agent_runtime.finish.error' or task.get('history') or not title_only(task):
+        return False
+    calls = []
+    results = []
+    for part in task.get('status', {}).get('message', {}).get('parts', []):
+        data = part.get('data', {})
+        if part.get('kind') != 'data':
+            continue
+        if data.get('type') == 'moi.tool.call': calls.append(data)
+        if data.get('type') == 'moi.tool.result': results.append(data)
+    if len(calls) != 1 or len(results) != 1: return False
+    call = calls[0]
+    arguments = call.get('arguments', {})
+    command = arguments.get('command') if isinstance(arguments, dict) else None
+    if (call.get('toolId') != 'mcp__moi-tools__bash' or
+            not isinstance(command, str) or
+            not command.startswith("python3 - <<'MATRIX_KB_") or
+            "'moi-cli', 'semantic-model'" not in command):
+        return False
+    outer = results[0].get('output', {})
+    if not isinstance(outer, dict) or outer.get('tool_id') != 'bash': return False
+    output = outer.get('output', {})
+    if not isinstance(output, dict) or output.get('exit_code') != 1 or output.get('stdout'):
+        return False
+    stderr = output.get('stderr', '')
+    return isinstance(stderr, str) and 'subprocess.CalledProcessError' in stderr
 
 
 def authorization_failed(task):
@@ -122,7 +163,7 @@ def read_pending_audit_task(job, key, digest, contract, saved):
     return task
 
 
-def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadline_seconds=1800, poll_seconds=15, recover_empty_runtime_failure=False, recover_pending_submission=False):
+def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadline_seconds=1800, poll_seconds=15, recover_empty_runtime_failure=False, recover_pending_submission=False, recover_provider_unavailable=False, recover_cli_process_failure=False):
     digest = hashlib.sha256(context.encode()).hexdigest()
     contract = hashlib.sha256(prompt.encode()).hexdigest()
     review_model = job.state.get('review_model')
@@ -153,8 +194,8 @@ def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadli
                         raise ValueError('model_recovery_attempts_exhausted')
                     saved['model_route_recovery_used']=True
                     job.journal.save()
-                if phase == 'component_focus_v1' and attempts:
-                    delay = attempts[-1].get('retry_after_epoch', 0) - time.time()
+                if attempts and attempts[-1].get('retry_after_epoch'):
+                    delay = attempts[-1]['retry_after_epoch'] - time.time()
                     if delay > 0:
                         if delay > 60:
                             raise ValueError('summary_retry_clock_invalid')
@@ -244,15 +285,30 @@ def run_review(job, repo, phase, context, prompt, parser, max_attempts=3, deadli
                     reason = ('stream_transport' if interrupted(task) else
                               'empty_runtime_failure' if recover_empty_runtime_failure and empty_runtime_failure(task) else
                               'authorization_failed' if authorization_failed(task) else None)
-                    if phase == 'component_focus_v1' and summary_provider_outage(task):
+                    provider_outage = summary_provider_outage(task) and (
+                        phase == 'component_focus_v1' or recover_provider_unavailable)
+                    if provider_outage:
                         if len(attempts) >= max_attempts:
                             raise ValueError('model_recovery_attempts_exhausted')
-                        reason = 'summary_provider_unavailable'
+                        reason = ('summary_provider_unavailable'
+                                  if phase == 'component_focus_v1'
+                                  else 'pre_output_provider_unavailable')
+                        attempt.setdefault('retry_after_epoch', time.time() + 60)
+                    elif recover_cli_process_failure and knowledge_cli_process_failure(task):
+                        if len(attempts) >= max_attempts:
+                            raise ValueError('model_recovery_attempts_exhausted')
+                        reason = 'knowledge_cli_process_failure'
                         attempt.setdefault('retry_after_epoch', time.time() + 60)
                     if reason is None: raise ValueError('model_terminal_nonrecoverable')
                     attempt.update(retry_authorized=True,recovery_reason=reason)
-                    if revalidating and reason != 'summary_provider_unavailable':
+                    if revalidating and reason not in (
+                            'summary_provider_unavailable',
+                            'pre_output_provider_unavailable',
+                            'knowledge_cli_process_failure'):
                         recovery_started_epoch=saved.setdefault('recovery_started_epoch',time.time())
+                    elif revalidating and reason != 'summary_provider_unavailable':
+                        recovery_started_epoch=time.time()
+                        saved['recovery_started_epoch']=recovery_started_epoch
                     job.journal.save()
                     job.issue(key,reason,'Terminal task retained; next bounded attempt uses same source and Kimi K3')
                     continue

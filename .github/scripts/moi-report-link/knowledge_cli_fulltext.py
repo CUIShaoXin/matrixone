@@ -122,5 +122,7 @@ def audit(job,targets,label):
   from review_model import is_kimi_model
   if not actual or any(not is_kimi_model(v.get('model')) or v.get('status')!='completed' for v in actual):raise ValueError('knowledge_actual_kimi_missing')
   return verify(task,targets)
- return run_review(job,repo,phase,context,prompt,parser,max_attempts=1,
-                   deadline_seconds=tasks[key]['validation_budget_seconds'],recover_pending_submission=True)
+ return run_review(job,repo,phase,context,prompt,parser,max_attempts=3,
+                   deadline_seconds=tasks[key]['validation_budget_seconds'],
+                   recover_empty_runtime_failure=True,recover_pending_submission=True,
+                   recover_provider_unavailable=True,recover_cli_process_failure=True)

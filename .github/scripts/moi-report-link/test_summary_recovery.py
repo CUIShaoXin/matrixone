@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from kimi_recovery import run_review, summary_provider_outage
+from kimi_recovery import run_review, summary_provider_outage, knowledge_cli_process_failure
 from native_upload import report_readback
 from test_pipeline_recovery import Job, Model, task
 
@@ -13,6 +13,22 @@ def unavailable():
                                 parts=[dict(kind='data', data=dict(type='agent.session_title'))])]
     result['status']['message'] = dict(parts=[
         dict(kind='data', data=dict(type='moi.progress', status='failed'))])
+    return result
+
+
+def cli_failure():
+    result = task('failed', 'reason.agent_runtime.finish.error')
+    result['artifacts'] = [dict(name='session_title', metadata=dict(data_type='agent.session_title'),
+                                parts=[dict(kind='data', data=dict(type='agent.session_title'))])]
+    command = "python3 - <<'MATRIX_KB_FULL_READ_ONLY'\ninvoke(['moi-cli', 'semantic-model', 'search'])"
+    result['status']['message'] = dict(parts=[
+        dict(kind='text', text='command failed'),
+        dict(kind='data', data=dict(type='moi.tool.call', toolId='mcp__moi-tools__bash',
+                                    callId='call', arguments=dict(command=command))),
+        dict(kind='data', data=dict(type='moi.tool.result', output=dict(
+            call_id='call', tool_id='bash', output=dict(exit_code=1, stdout='',
+                stderr="subprocess.CalledProcessError: Command '['moi-cli', 'semantic-model', 'search']'")))),
+    ])
     return result
 
 
@@ -86,6 +102,46 @@ class SummaryRecovery(unittest.TestCase):
                       dict(metadata={}), dict(status=dict(state='working')),
                       dict(status=dict(state='failed',message=dict(parts=[dict(kind='text')])))]:
             self.assertFalse(summary_provider_outage(dict(unavailable(), **extra)))
+
+    def test_provider_outage_recovery_is_opt_in_for_kb_audit(self):
+        self.job.api.replies = [unavailable(), task('completed', id='t2')]
+        result = run_review(self.job, 'repo', 'kb_files_scope_cli_full_v2', 'saved files',
+                            'audit', lambda t: t['id'], max_attempts=2,
+                            deadline_seconds=2400, recover_pending_submission=True,
+                            recover_provider_unavailable=True)
+        self.assertEqual(result, 't2')
+        first, second = self.job.api.requests
+        self.assertNotEqual(first[2], second[2])
+        self.assertEqual(first[1]['message']['parts'], second[1]['message']['parts'])
+        self.wait.assert_called_once_with(60)
+        self.assertEqual(self.job.state['model_tasks']['repo_kb_files_scope_cli_full_v2']
+                         ['attempts'][0]['recovery_reason'], 'pre_output_provider_unavailable')
+
+    def test_kb_cli_process_failure_gets_bounded_retry(self):
+        self.job.api.replies = [cli_failure(), task('completed', id='t2')]
+        result = run_review(self.job, 'repo', 'kb_files_scope_cli_full_v2', 'saved files',
+                            'audit', lambda t: t['id'], max_attempts=2,
+                            deadline_seconds=2400, recover_pending_submission=True,
+                            recover_cli_process_failure=True)
+        self.assertEqual(result, 't2')
+        self.wait.assert_called_once_with(60)
+        self.assertEqual(self.job.state['model_tasks']['repo_kb_files_scope_cli_full_v2']
+                         ['attempts'][0]['recovery_reason'], 'knowledge_cli_process_failure')
+
+    def test_cli_failure_requires_exact_pre_citation_shape(self):
+        self.assertTrue(knowledge_cli_process_failure(cli_failure()))
+        for mutate in (lambda t: t['status'].update(state='completed'),
+                       lambda t: t.update(history=[{}]),
+                       lambda t: t['artifacts'].append(dict(name='output')),
+                       lambda t: t['status']['message']['parts'].append(dict(kind='data', data=dict(
+                           type='moi.tool.call', toolId='mcp__moi-tools__select_final_sources'))),
+                       lambda t: t['status']['message']['parts'][2]['data']['output']['output'].update(exit_code=0),
+                       lambda t: t['status']['message']['parts'][2]['data']['output']['output'].update(stdout='proof'),
+                       lambda t: t['status']['message']['parts'][2]['data']['output']['output'].update(stderr='AssertionError')):
+            with self.subTest(mutate=mutate):
+                value = cli_failure()
+                mutate(value)
+                self.assertFalse(knowledge_cli_process_failure(value))
 
     def test_lost_ack_only_reads(self):
         self.job.api.replies = [TimeoutError(), TimeoutError()]
