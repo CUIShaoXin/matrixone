@@ -219,13 +219,14 @@ def compose(bundle, date):
     return content
 
 
-def delivery_catalog_rows(api):
+def delivery_catalog_rows(api, filters=None):
     """Scan the same volume, including legacy origin names, with fewer reads."""
+    filters = filters or [{'name': 'volume_id', 'values': ['130001']}]
     size, page, total = 400, 1, None
     seen = set()
     while page <= 100:
         data = api.data(api.request('/catalog/file/list', {
-            'filters': [{'name': 'volume_id', 'values': ['130001']}],
+            'filters': filters,
             'page': page, 'page_size': size}))
         rows, count = data.get('list'), data.get('total')
         require(isinstance(rows, list) and type(count) is int and count >= 0,
@@ -446,7 +447,9 @@ def find_native_receipt(api, final):
     name = 'matrix-security-delivery-' + final['date'].replace('-', '') + '.json'
     found = None
     with span('delivery_native_receipt_lookup'):
-        for row in delivery_catalog_rows(api):
+        filters = [{'name': 'volume_id', 'values': ['130001']},
+                   {'name': 'file_name', 'values': [name]}]
+        for row in delivery_catalog_rows(api, filters):
             if (row.get('origin_file_name') or row.get('name')) == name:
                 fid = row.get('file_id') or row.get('id')
                 raw = api.file(fid)

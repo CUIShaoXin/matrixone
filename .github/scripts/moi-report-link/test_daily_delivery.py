@@ -164,6 +164,25 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(sizes, [400] * 20)
         api.file.assert_called_once_with('7999')
 
+    def test_native_receipt_lookup_uses_exact_file_name_filter(self):
+        api = Mock()
+        final = dict(date='2026-10-26', task_id='task')
+        row = dict(id='receipt', name='matrix-security-delivery-20261026.json')
+        api.request.return_value = dict(total=1, list=[row])
+        api.data.side_effect = lambda reply: reply
+        api.file.return_value = d.json_bytes(final)
+        result = d.find_native_receipt(api, final)
+        self.assertEqual(result['file_id'], 'receipt')
+        self.assertTrue(result['readback_verified'])
+        api.request.assert_called_once_with('/catalog/file/list', {
+            'filters': [
+                {'name': 'volume_id', 'values': ['130001']},
+                {'name': 'file_name', 'values': ['matrix-security-delivery-20261026.json']},
+            ],
+            'page': 1, 'page_size': 400,
+        })
+        api.file.assert_called_once_with('receipt')
+
     def test_catalog_cap_restarts_without_skipping_and_unstable_pages_block(self):
         api = Mock()
         rows = [dict(id=str(i)) for i in range(150)]
