@@ -18,7 +18,7 @@ on:
       runtime_ref:
         description: Reviewed immutable runtime revision
         required: true
-        default: 1c95f07658daf89fa60a2e8dc214c913c8c4efbb
+        default: a6edf71d31c6550f516541ac18e3acd78a66db2b
       resume_run_id:
         description: Same-day checkpoint only; blank starts the daily batch on schedule
         required: false
@@ -47,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || '1c95f07658daf89fa60a2e8dc214c913c8c4efbb' }}
+          ref: ${{ inputs.runtime_ref || 'a6edf71d31c6550f516541ac18e3acd78a66db2b' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
@@ -74,7 +74,7 @@ jobs:
           MATRIX_COMPONENT_DIFF_OVERDUE_DAYS: ${{ inputs.component_diff_overdue_days || '7' }}
         run: python3 .github/scripts/moi-report-link/daily_supervisor.py scan ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
       - name: Deliver verified late daily report through the existing claim
-        if: success() && (github.event_name == 'schedule' || (inputs.mode == 'full' && startsWith(inputs.resume_run_id, 'daily-'))) && env.MATRIX_RUNTIME_SHA == '1c95f07658daf89fa60a2e8dc214c913c8c4efbb'
+        if: success() && (github.event_name == 'schedule' || (inputs.mode == 'full' && startsWith(inputs.resume_run_id, 'daily-'))) && env.MATRIX_RUNTIME_SHA == 'a6edf71d31c6550f516541ac18e3acd78a66db2b'
         env:
           MOI_API_KEY: ${{ secrets.MOI_API_KEY }}
         run: python3 .github/scripts/moi-report-link/late_report.py
@@ -99,7 +99,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.runtime_ref || '1c95f07658daf89fa60a2e8dc214c913c8c4efbb' }}
+          ref: ${{ inputs.runtime_ref || 'a6edf71d31c6550f516541ac18e3acd78a66db2b' }}
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/moi-report-link
