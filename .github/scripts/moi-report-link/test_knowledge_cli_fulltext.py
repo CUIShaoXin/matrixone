@@ -76,7 +76,7 @@ class FullTextTests(unittest.TestCase):
   with patch('api_port_review.llm_calls',return_value=[dict(model='kimi-k3',status='completed')]),patch('kimi_recovery.run_review',return_value='full-proof') as run,patch('knowledge_cli_fulltext.time.time',return_value=1000):
    self.assertEqual(audit(job,TARGETS,'files'),'full-proof')
   self.assertEqual(saved,original);new=job.state['model_tasks']['repo_kb_files_scope_cli_full_v1'];self.assertEqual(new['started_epoch'],1000)
-  self.assertTrue(new['separate_repair_validation']);self.assertEqual(run.call_args.kwargs['max_attempts'],3);self.assertEqual(run.call_args.kwargs['deadline_seconds'],600)
+  self.assertTrue(new['separate_repair_validation']);self.assertEqual(run.call_args.kwargs['max_attempts'],5);self.assertEqual(run.call_args.kwargs['deadline_seconds'],600)
   self.assertTrue(run.call_args.kwargs['recover_provider_unavailable']);self.assertTrue(run.call_args.kwargs['recover_cli_process_failure'])
  def test_active_old_task_blocks_new_audit(self):
   job=types.SimpleNamespace(state=dict(commits={'repo':'sha'},model_tasks={'repo_kb_files_scope_cli_v2':dict(started_epoch=100,attempts=[dict(task_id='old')])}),api=types.SimpleNamespace(rpc=lambda *args:dict(status=dict(state='working'))))
