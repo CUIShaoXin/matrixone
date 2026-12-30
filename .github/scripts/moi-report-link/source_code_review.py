@@ -27,6 +27,7 @@ def context_for(repo,proof,files,requests=(),prior=None):
             for e in f.get('evidence',[]):
                 if isinstance(e.get('line'),int):citations.setdefault(e.get('path',''),[]).append(e['line'])
     selected=list(dict.fromkeys(requested+list(citations)+SEEDS[repo]))
+    selected=[resolve_source_path(repo,path,files) for path in selected]
     chunks=[];meta=[];evidence={};budget=0
     for path in selected:
         if path not in files:continue
@@ -54,7 +55,17 @@ def context_for(repo,proof,files,requests=(),prior=None):
         meta.append(dict(path=path,sha256=files[path]['sha256'],bytes=files[path]['bytes'],ranges=ranges,total_lines=len(lines)))
     require(bool(meta),'code_context_empty')
     context='REPOSITORY '+repo+' COMMIT '+proof['commit']+' DATE '+proof['report_date']+'\n\n'+'\n'.join(chunks)
-    return context,dict(repository=repo,commit=proof['commit'],date=proof['report_date'],files=meta,selected_files=len(meta),selected_lines=sum(b-a+1 for f in meta for a,b in f['ranges']),context_sha256=sha(context.encode()),whole_repository_review=False,missing_requested_files=[p for p in requested if p not in evidence]),evidence
+    return context,dict(repository=repo,commit=proof['commit'],date=proof['report_date'],files=meta,selected_files=len(meta),selected_lines=sum(b-a+1 for f in meta for a,b in f['ranges']),context_sha256=sha(context.encode()),whole_repository_review=False,missing_requested_files=[p for p in requested if resolve_source_path(repo,p,files) not in evidence]),evidence
+
+
+def resolve_source_path(repo,path,files):
+    if path in files:
+        return path
+    if repo=='matrixflow' and path.startswith('moi/pkg/'):
+        relocated='services/'+path
+        if relocated in files:
+            return relocated
+    return path
 
 
 def parse(task,repo,commit,phase):
