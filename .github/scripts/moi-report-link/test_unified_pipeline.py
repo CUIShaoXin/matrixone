@@ -365,6 +365,15 @@ class UnifiedTests(unittest.TestCase):
   files={path:dict(lines=['package workspace','var api_key = "private-literal"','func Accept() {}'],sha256='x',bytes=50)}
   context,meta,evidence=context_for('matrixflow',{'commit':'a'*40,'report_date':'2026-10-25'},files,[dict(path='missing.go')])
   self.assertNotIn('private-literal',context);self.assertNotIn(2,evidence[path]);self.assertEqual(meta['missing_requested_files'],['missing.go'])
+ def test_matrixflow_review_context_resolves_relocated_service_paths(self):
+  old='moi/pkg/service/workspace/invitation_accept.go'
+  relocated='services/'+old
+  files={relocated:dict(lines=['package workspace','func Accept() {}'],sha256='x',bytes=40)}
+  _,meta,evidence=context_for('matrixflow',{'commit':'a'*40,'report_date':'2026-12-30'},files)
+  self.assertEqual(meta['selected_files'],1)
+  self.assertEqual(meta['files'][0]['path'],relocated)
+  self.assertIn(relocated,evidence)
+  self.assertEqual(meta['missing_requested_files'],[])
  def test_knowledge_identity_does_not_use_filename(self):
   self.assertEqual(kb.matching([dict(source_file_id='other',file_name='same.md')],'wanted'),[])
  def test_uncertain_append_is_not_repeated(self):
